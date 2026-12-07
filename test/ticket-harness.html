@@ -327,6 +327,15 @@ function stubTX() {
   // downloads, which is the only way to see that a form was handed to the browser.
   window.FORMS = [];
   window.BLOBS = 0;
+  // A download link is clicked by the app to hand a PDF over. In a real browser that opens a Save
+  // dialog on the screen of whoever runs this page -- one per printed form, dozens per run
+  // (Raymond, 7 Dec 2026: "stop doing this"). The click is recorded here instead, never performed.
+  window.DOWNLOADS = [];
+  const realAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (this.hasAttribute('download')) { window.DOWNLOADS.push(this.getAttribute('download')); return; }
+    return realAnchorClick.call(this);
+  };
   TX.request = async (url, body) => {
     // Equipment Type choices are not a form either. "Dongle" is here as it will be once added in Airtable.
     if (url === '/api/jobcard-form' && body && body.choices === 'Equipment Type') {
