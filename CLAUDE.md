@@ -101,8 +101,12 @@ take `base` and refuse anything but O&M or RES (none named = O&M).
 nothing else; the scheduler's caches are untouched. C&I shares O&M's ids only for the core fields
 (reference, title, client, type, priority, status, progress, dates), so the paper-form fields,
 region, owner and contract are hidden and not sent; C&I's Status and Priority choices are its own.
-No printed form is made for it (`/api/jobcard-form` is O&M/RES only), and a job card raised from a
-ticket stays in the ticket's base, because links cannot cross bases.
+Its printed form is made like an O&M card's: `/api/jobcard-form` takes `base: 'CI'` (the cover sheet
+and choices do not), files it in C&I's Documents, reads C&I visits by "Start", and reads the client's
+name from the linked Client record, because C&I's "Client Name" is a link, not O&M's lookup
+(`test/verify-jobcard-form-ci.js`). The paper form's fields C&I has not got print blank. A job card
+raised from a ticket stays in the ticket's base, because links cannot cross bases. After a save the
+form is emptied for the next card (`omNjcClear`), keeping the base chosen.
 
 ## One client register: the TAGEX Clients base (`CLI`)
 
@@ -306,4 +310,7 @@ somebody acting in good faith.
   renames, never in place: an encoding error mid-write once truncated it to nothing.
 - Vercel refuses a request body over ~4.5 MB; base64 costs a third on top.
 - Deploy with `vercel --prod`. **Ask first.**
+- **The header shows the release number** (Raymond, 7 Dec 2026): `#appVersion` in `index.html`, which
+  must equal `package.json`'s `version` (`test/verify-version.js`). Bump both in the change that is
+  released: minor for a feature, patch for a fix.
 - Confirm any schema change or new base before making it.

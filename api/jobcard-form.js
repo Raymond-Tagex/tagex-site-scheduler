@@ -31,7 +31,32 @@ const CS = require('./_lib/coversheet.js');
 const MAX_VISITS = 60;
 
 const ids = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+const isRecId = (v) => /^rec[A-Za-z0-9]{14}$/.test(String(v || ''));
 const first = (v) => (Array.isArray(v) ? v.find((x) => typeof x === 'string' && x) || '' : (v || ''));
+
+// The job card form prints for C&I as well as the scheduler's bases (Raymond, 7 Dec 2026), because
+// New Job Card can raise a card there. C&I's Job Cards keep the core fields under O&M's names but
+// not the paper form's own (inspection, approvals, acceptance...), so those print blank -- the
+// same as a field this role may not read. The cover sheet and the choices stay O&M / RES.
+const FORM_BASES = ['OM', 'RES', 'CI'];
+
+/**
+ * The client's name for the form. O&M's "Client Name" is a lookup holding the name; C&I's is a
+ * link, as is "Client" (the one this app fills), so there the name is read from the linked
+ * Clients record -- under the role's clients rule, and only if it may view clients at all:
+ * filterReadFields with no rule would strip nothing.
+ */
+async function clientName(auth, base, f) {
+  const shown = first(f['Client Name']);
+  if (shown && !isRecId(shown)) return String(shown);
+  const id = ids(f.Client).find(isRecId) || (isRecId(shown) ? shown : '');
+  if (!id || !P.can(auth.perms, 'clients', 'view').ok) return '';
+  try {
+    const rows = await readAll(auth, base, 'clients');
+    const c = rows.find((r) => r.id === id);
+    return c ? String(c.fields['Client Name'] || '') : '';
+  } catch (e) { return ''; }
+}
 
 /** One table's rows, from the scheduler's base, already stripped of whatever this role may not read. */
 async function readAll(auth, base, moduleKey, sub) {
@@ -100,8 +125,11 @@ module.exports = async function handler(req, res) {
   if (!/^rec[A-Za-z0-9]+$/.test(jobCardId)) {
     return H.fail(res, 400, 'bad_request', 'A job card record id is required.');
   }
-  const base = T.schedulerBase(body.base);
+  const base = FORM_BASES.includes(body.base) ? body.base : T.schedulerBase(body.base);
   if (!base) return H.fail(res, 400, 'bad_request', 'Unknown base.');
+  if (base === 'CI' && body.cover === true) {
+    return H.fail(res, 400, 'bad_request', 'The cover sheet is for O&M and RES job cards.');
+  }
   ctx.baseSymbol = base;
 
   try {
@@ -139,11 +167,12 @@ module.exports = async function handler(req, res) {
     let visits = [];
     try {
       const rows = await readAll(auth, base, 'site_visits');
+      const startField = T.fieldFor('site_visits', base, 'start'); // C&I calls it "Start"
       visits = rows
         .filter((r) => ids(r.fields['Job Card']).includes(jobCardId))
         .slice(0, MAX_VISITS)
         .map((r) => ({
-          start: r.fields['Start DateTime'] || '',
+          start: r.fields[startField] || '',
           subject: r.fields.Subject || '',
           notes: r.fields.Notes || '',
           status: (r.fields.Status && r.fields.Status.name) || r.fields.Status || '',
@@ -161,7 +190,7 @@ module.exports = async function handler(req, res) {
     const payload = {
       jobcard: f,
       created: jobcard.createdTime,
-      client: first(f['Client Name']),
+      client: await clientName(auth, base, f),
       site: first(f['Site / Address']),
       responsible: (f.Responsible && f.Responsible.name) || '',
       costing,
