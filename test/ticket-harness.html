@@ -115,6 +115,13 @@ const JOBCARDS = [
 
 // Clients, by field id as omLoadAll asks for them. recCLI2 has no job card at all: a ticket
 // raised for it can only be raised against the client.
+// C&I's job cards, for New Job Card's "Create in C&I". Both spellings of its numbering are live
+// there (checked 7 Dec 2026), and they are one sequence: the next is 0143, not 0141.
+const CI_JOBCARDS = [
+  { id:'recCIJC1', fields:{ [FID.jcRef]:'JC2026-0140/INS/TE' } },
+  { id:'recCIJC2', fields:{ [FID.jcRef]:'JC-2026-142/MAINT/PPA' } },
+  { id:'recCIJC3', fields:{ [FID.jcRef]:'OM-2026-0999/MAINT/TE' } },
+];
 const CLIENTS = [
   { id:'recCLI1', fields:{ fldKeSstygWbQ07lm:'Grootvlei' } },
   { id:'recCLI2', fields:{ fldKeSstygWbQ07lm:'Delmas Dairy' } },
@@ -329,8 +336,9 @@ function stubTX() {
     if (url === '/api/client-register') {
       window.REG_CALLS.push(JSON.parse(JSON.stringify(body)));
       if (window.REG_FAIL) throw new Error(window.REG_FAIL);
-      if (body.op === 'list') return { ok: true, clients: JSON.parse(JSON.stringify(REGISTER)) };
-      if (body.op === 'ensure') return { ok: true, mirrorId: 'recCLI9', created: true };
+      if (body.op === 'list') return { ok: true, clients: JSON.parse(JSON.stringify(REGISTER))
+        .map((c) => (body.base === 'CI' ? { ...c, mirrors: [] } : c)) };
+      if (body.op === 'ensure') return { ok: true, mirrorId: body.base === 'CI' ? 'recCICLI1' : 'recCLI9', created: true };
       if (body.op === 'create') {
         if (/^grootvlei$/i.test(String(body.name).trim())) {
           throw Object.assign(new Error('A client of that name is already in the register.'),
@@ -356,7 +364,8 @@ function stubTX() {
       return { records: TICKETS.filter((r) => r.id === q.recordId) };
     }
     if (q.op === 'list' || q.op === 'get') {
-      window.READS.push({ op:q.op, table:q.table, recordId:q.recordId });
+      window.READS.push({ op:q.op, table:q.table, recordId:q.recordId, base:q.base });
+      if (q.base === 'CI' && q.table === 'job_cards' && q.op === 'list') return { records: CI_JOBCARDS };
       // A whole job card: the list's record plus what only a full read returns.
       if (q.table === 'job_cards' && q.op === 'get') {
         const j = JOBCARDS.find((r) => r.id === q.recordId);
@@ -387,7 +396,7 @@ function stubTX() {
       return { records: [] };
     }
     const key = q.table + (q.sub ? ':' + q.sub : '');
-    window.SENT.push({ op:q.op, table:key, fields:q.fields, recordId:q.recordId });
+    window.SENT.push({ op:q.op, table:key, fields:q.fields, recordId:q.recordId, base:q.base });
     if (key === 'tickets:spares' && q.op === 'update' && q.fields
         && q.fields.fldkd9aIylu0lRM6S) {
       window.SPARE_VISITS[q.recordId] = q.fields.fldkd9aIylu0lRM6S;
@@ -1730,7 +1739,66 @@ async function suite(log) {
     const made = window.SENT.find((x) => x.op === 'create' && x.table === 'job_cards');
     t('the new job card is created', !!made, true);
     t('with Job Type "Installation " -- a choice Airtable has', made && made.fields && made.fields.fldoXa4TkBVTk13NB, 'Installation ');
+    t('in the scheduler\'s base', made && made.base, 'OM');
   }
+  omCloseAnyModal();
+
+  log('\nA NEW JOB CARD CAN BE CREATED IN C&I');
+  // Raymond, 7 Dec 2026: "Allow the jobcard to be created either in O&M or C&I".
+  // The one place the scheduler names another base on purpose. The base guard further down
+  // still holds for everything else: what this section saw is checked here and then set aside.
+  const basesBeforeCi = new Set(window.BASES_SEEN || []);
+  {
+    omCloseAnyModal();
+    document.getElementById('ombn-newjc').dispatchEvent(new MouseEvent('click', { bubbles:true }));
+    await settle(8);
+    const base = document.getElementById('njc-base');
+    const shown = (id) => { const e = document.getElementById(id).closest('.njc-omonly'); return !e || getComputedStyle(e).display !== 'none'; };
+    t('Create in offers O&M and C&I', [...base.options].map((o) => o.value), ['OM', 'CI']);
+    t('and starts on the scheduler\'s base', base.value, 'OM');
+    t('O&M shows its region', shown('njc-region'), true);
+    window.READS = []; window.REG_CALLS = [];
+    base.value = 'CI';
+    base.dispatchEvent(new Event('change', { bubbles:true }));
+    await settle(20);
+    t('choosing C&I reads C&I\'s job cards', window.READS.some((r) => r.base === 'CI' && r.table === 'job_cards'), true);
+    t('and C&I\'s clients', window.REG_CALLS.some((c) => c.op === 'list' && c.base === 'CI'), true);
+    t('the number follows C&I\'s own, both spellings counted', document.getElementById('njc-ref').value.split('/')[0], 'JC-2026-0143');
+    t('Status offers C&I\'s choices, starting Open', document.getElementById('njc-stat').value, 'Open');
+    t('and not O&M\'s New, which C&I has not got', [...document.getElementById('njc-stat').options].some((o) => o.value === 'New'), false);
+    t('Priority starts on Normal', document.getElementById('njc-pri').value, 'Normal');
+    t('fields C&I has not got are hidden', ['njc-region','njc-entity','njc-opclass','njc-owner','njc-prevnotes','njc-contract'].map(shown), [false,false,false,false,false,false]);
+    t('the note says C&I', document.getElementById('njcBaseNote').textContent, 'C&I');
+    document.getElementById('njc-title').value = 'Harness - C&I';
+    document.getElementById('njc-region').value = 'Gauteng';
+    const cli = document.getElementById('njc-cli');
+    cli.value = [...cli.options].map((o) => o.value).find((v) => v && v !== '__new__') || '';
+    cli.dispatchEvent(new Event('change', { bubbles:true }));
+    window.SENT = []; window.FORMS = []; window.REG_CALLS = [];
+    document.querySelector('[data-act="omSubmitNewJC"]').dispatchEvent(new MouseEvent('click', { bubbles:true }));
+    await settle(30);
+    const made = window.SENT.find((x) => x.op === 'create' && x.table === 'job_cards');
+    t('the job card is created', !!made, true);
+    t('in C&I', made && made.base, 'CI');
+    t('the client\'s copy is made in C&I', window.REG_CALLS.filter((c) => c.op === 'ensure').map((c) => c.base), ['CI']);
+    t('and linked from the job card', made && made.fields[FID.jcClient], ['recCICLI1']);
+    t('with C&I\'s status', made && made.fields[FID.jcStatus], 'Open');
+    t('and only fields C&I has', Object.keys((made && made.fields) || {}).sort(),
+      [FID.jcRef, FID.jcTitle, FID.jcClient, FID.jcStatus, 'fldliJYCbS5nrRT6R', 'fldOYTsZ9k0QaKsGg', 'fldA3dPpZqlWVot44'].sort());
+    t('nothing else is written', window.SENT.filter((x) => x.op !== 'list' && x.op !== 'get').length, 1);
+    t('no O&M form is built for it', window.FORMS.length, 0);
+    t('it says it was made in C&I', /created in C&I/.test(document.getElementById('njc-msg').textContent), true);
+    t('the next number moves on', document.getElementById('njc-ref').value.split('/')[0], 'JC-2026-0144');
+    document.getElementById('ombn-dash').dispatchEvent(new MouseEvent('click', { bubbles:true }));
+    await settle(4);
+    document.getElementById('ombn-newjc').dispatchEvent(new MouseEvent('click', { bubbles:true }));
+    await settle(8);
+    t('opening New Job Card again starts on O&M', base.value, 'OM');
+    t('with O&M\'s numbering and fields', [document.getElementById('njc-ref').value.slice(0, 3), shown('njc-region')], ['OM-', true]);
+  }
+  t('C&I was asked only for its job cards',
+    window.READS.concat(window.SENT).filter((x) => x.base === 'CI' && x.table !== 'job_cards').length, 0);
+  window.BASES_SEEN = basesBeforeCi;
   omCloseAnyModal();
 
   log('\nA DASHBOARD FIGURE OPENS THE JOB CARDS IT COUNTED');
@@ -2590,7 +2658,7 @@ const MUTANTS = [
    '    const cli=jcCli.length?jcCli:(cliId?[cliId.replace(/^reg:/,\'\')]:[]);'],
 
   ['the client lists read this base’s Clients again, not the register',
-   "    const ask=()=>TX.request('/api/client-register',{op:'list',base:SCHED_BASE});",
+   "    const ask=()=>TX.request('/api/client-register',{op:'list',base});",
    "    const ask=()=>Promise.resolve(null);"],
 
   ['contract numbers are left out of the picker’s search',
@@ -2617,8 +2685,16 @@ const MUTANTS = [
    "  if(t&&!/^(?:te)?(?:sub|sol)?[\\s\\-_]*\\d/i.test(t)) document.getElementById(p+'-nc-name').value=t;",
    "  if(t) document.getElementById(p+'-nc-name').value=t;"],
 
+  ['a C&I job card is created in the scheduler’s base',
+   "    const r=await TX.api({ op:'create', base:NJC_CI, table:'job_cards', fields:f, params:{ returnFieldsByFieldId:true } });",
+   "    const r=await TX.api({ op:'create', base:SCHED_BASE, table:'job_cards', fields:f, params:{ returnFieldsByFieldId:true } });"],
+
+  ['a C&I job card is sent the O&M-only fields as well',
+   "    if(ci) return omSubmitNewCiJC(f,ref,msg,btn);",
+   "    if(ci){ put('njc-region',OM_F.JC_REGION); return omSubmitNewCiJC(f,ref,msg,btn); }"],
+
   ['a name already in the register is not chosen',
-   "    const twin=e&&e.reason==='client_exists'?omCliData.find(x=>x.regId===(e.payload&&e.payload.clientId)):null;",
+   "    const twin=e&&e.reason==='client_exists'?list.find(x=>x.regId===(e.payload&&e.payload.clientId)):null;",
    "    const twin=null;"],
 
   ['the new client is not chosen once made',

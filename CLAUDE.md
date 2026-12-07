@@ -96,6 +96,14 @@ it reloads the page**, so nothing cached from one base can be written into the o
 `mod-scheduler.js` names `SCHED_BASE`, never a literal; `/api/jobcard-form` and `/api/ticket-report`
 take `base` and refuse anything but O&M or RES (none named = O&M).
 
+**One exception: New Job Card can create in C&I** (Raymond, 7 Dec 2026; "Create in" on the form,
+`omNjcSetBase`). It reads C&I's job card references and clients, writes one job card there and
+nothing else; the scheduler's caches are untouched. C&I shares O&M's ids only for the core fields
+(reference, title, client, type, priority, status, progress, dates), so the paper-form fields,
+region, owner and contract are hidden and not sent; C&I's Status and Priority choices are its own.
+No printed form is made for it (`/api/jobcard-form` is O&M/RES only), and a job card raised from a
+ticket stays in the ticket's base, because links cannot cross bases.
+
 ## One client register: the TAGEX Clients base (`CLI`)
 
 Every app used to keep its own clients, and the bases drifted (65 in C&I, 159 in O&M, none in

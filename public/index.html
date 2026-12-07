@@ -434,6 +434,10 @@
       <div class="om-view" id="om-view-newjc" style="position:absolute;inset:0;overflow-y:auto;padding:14px 18px 40px;max-width:680px;">
         <div class="om-ibox">Creates a new <strong>Job Card</strong> in the <span id="njcBaseNote">O&amp;M</span> base. The reference auto-increments from existing cards; you can add a new client inline.</div>
         <div class="om-fcard">
+          <div class="om-fld"><label>Create in</label><select id="njc-base" data-on="change" data-act="omNjcSetBase" data-a1="@val"></select>
+            <div class="om-hint" id="njc-basehint"></div></div>
+        </div>
+        <div class="om-fcard">
           <div class="om-fttl">Job Card Reference</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <div class="om-fld"><label>Type code</label><input list="njc-typelist" id="njc-rtype" data-on="input" data-act="omRefBuild" placeholder="MAINT"><datalist id="njc-typelist"></datalist></div>
@@ -444,23 +448,23 @@
         <div class="om-fcard">
           <div class="om-fttl">Job Card Details</div>
           <div class="om-fld"><label>Title *</label><input type="text" id="njc-title" placeholder="Short description of the job"></div>
-          <div class="om-fld"><label>Region</label><select id="njc-region"></select></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div class="om-fld njc-omonly"><label>Region</label><select id="njc-region"></select></div>
+          <div class="njc-omonly" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <div class="om-fld"><label>Entity name</label><select id="njc-entity"></select></div>
             <div class="om-fld"><label>Ticket raised by</label><input type="text" id="njc-raisedby" placeholder="Who reported it"></div>
           </div>
-          <div class="om-fld"><label>Operational classification</label><select id="njc-opclass"></select></div>
+          <div class="om-fld njc-omonly"><label>Operational classification</label><select id="njc-opclass"></select></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <div class="om-fld"><label>Work Type</label><select id="njc-type"></select></div>
             <div class="om-fld"><label>Priority</label><select id="njc-pri"></select></div>
           </div>
           <div class="om-fld"><label>Status</label><select id="njc-stat"></select></div>
-          <div class="om-fld"><label>Owner category</label><select id="njc-owner"></select></div>
-          <div class="om-fld"><label>Suggested site actions</label>
+          <div class="om-fld njc-omonly"><label>Owner category</label><select id="njc-owner"></select></div>
+          <div class="om-fld njc-omonly"><label>Suggested site actions</label>
             <div class="om-jcmulti" id="njc-actions"></div></div>
-          <div class="om-fld"><label>Other action</label><input type="text" id="njc-actother" placeholder="If none of the above"></div>
+          <div class="om-fld njc-omonly"><label>Other action</label><input type="text" id="njc-actother" placeholder="If none of the above"></div>
         </div>
-        <div class="om-fcard">
+        <div class="om-fcard njc-omonly">
           <div class="om-fttl">Notes and Scope</div>
           <div class="om-fld"><label>Pre-visit notes</label><textarea id="njc-prevnotes" rows="2" placeholder="What is known before going"></textarea></div>
           <div class="om-fld"><label>General notes</label><textarea id="njc-gennotes" rows="2" placeholder="Access, contacts, anything else"></textarea></div>
@@ -478,7 +482,7 @@
           <div class="om-fttl">Client</div>
           <div class="om-fld"><label>Client *</label><select id="njc-cli" data-search="clients" data-on="change" data-act="omCliPick"></select>
             <div class="om-hint">Search by name, SOL / SUB number, site or address.</div></div>
-          <div class="om-fld"><label>Contract</label><select id="njc-contract"><option value="">— Choose a client first —</option></select>
+          <div class="om-fld njc-omonly"><label>Contract</label><select id="njc-contract"><option value="">— Choose a client first —</option></select>
             <div class="om-hint">From the client register: decides the funder and the warranty shown on the job card.</div></div>
           <div id="njc-nc" class="om-newcli" hidden>
             <div class="om-fld"><label>New client name *</label><input type="text" id="njc-nc-name" placeholder="Company / client name"></div>
