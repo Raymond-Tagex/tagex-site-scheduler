@@ -1593,11 +1593,12 @@ const omCliByVal=(v)=>v?omCliData.find(c=>omCliVal(c)===v)||null:null;
 const omCliByLink=(id)=>id?omCliData.find(c=>c.mirrors.includes(id))||null:null;
 const omCliName=(c)=>omFstr(c.fields,OM_F.CL_NAME)||'(unnamed)';
 
-async function omLoadClients(){
+async function omLoadClients(base){
+  base=base||SCHED_BASE;
   try{
     // Once more before falling back: a slow first read (cold start) is the usual failure, and the
     // fallback leaves every contract panel without its funder and warranty until a reload.
-    const ask=()=>TX.request('/api/client-register',{op:'list',base:SCHED_BASE});
+    const ask=()=>TX.request('/api/client-register',{op:'list',base});
     const r=await ask().catch(()=>ask());
     if(r&&Array.isArray(r.clients)) return r.clients.map(c=>({
       id:(c.mirrors||[])[0]||'', regId:c.id||'', mirrors:c.mirrors||[], status:c.status||'Active',
@@ -1609,7 +1610,8 @@ async function omLoadClients(){
       fields:{[OM_F.CL_NAME]:c.name||'',[OM_F.CL_CONT]:c.contact||'',[OM_F.CL_EMAIL]:c.email||'',[OM_F.CL_SITE]:c.sites||''},
     }));
   }catch(e){ console.warn('Client register unavailable; reading this base\u2019s Clients instead.',e); }
-  const rows=await omFetchAll(OM_T.CLI,[OM_F.CL_NAME,OM_F.CL_CONT,OM_F.CL_EMAIL],true);
+  const rows=((await TX.list(base,'clients',{fields:[OM_F.CL_NAME,OM_F.CL_CONT,OM_F.CL_EMAIL],
+    pageSize:100,returnFieldsByFieldId:true})).records)||[];
   return rows.map(r=>({id:r.id,regId:'',mirrors:[r.id],status:'Active',contracts:[],fallback:true,fields:r.fields}));
 }
 
@@ -1618,9 +1620,9 @@ async function omLoadClients(){
  * one, so a role without it is offered only clients it can link to now -- rather than a choice
  * that fails when the form is saved.
  */
-function omPickableClis(){
+function omPickableClis(list){
   const mayCopy=TX.can('clients','create');
-  return omCliData.filter(c=>c.status!=='Inactive'&&(c.id||mayCopy))
+  return (list||omCliData).filter(c=>c.status!=='Inactive'&&(c.id||mayCopy))
     .sort((a,b)=>omCliName(a).localeCompare(omCliName(b)));
 }
 /** Name, then contract numbers: the one-line form, for places that are not a picker. */
@@ -1662,11 +1664,12 @@ function omOfferNewCli(sel){
 }
 
 /** This base's record for a picker value, making the copy first when there is none. */
-async function omResolveCli(v){
-  const c=omCliByVal(v);
+async function omResolveCli(v,base,list){
+  base=base||SCHED_BASE;
+  const c=v?(list||omCliData).find(x=>omCliVal(x)===v)||null:null;
   if(!c) throw new Error('That client is no longer in the list. Reload and choose again.');
   if(c.id) return c.id;
-  const r=await TX.request('/api/client-register',{op:'ensure',base:SCHED_BASE,clientId:c.regId});
+  const r=await TX.request('/api/client-register',{op:'ensure',base,clientId:c.regId});
   c.id=r.mirrorId; c.mirrors=[r.mirrorId].concat(c.mirrors);
   return c.id;
 }
@@ -3167,6 +3170,8 @@ function omTktNewJc(id){
   const f=rec.fields;
   omGoView('newjc');
   omNjcForTkt=id;
+  // Made in the ticket's base: the ticket links to it, and links cannot cross bases.
+  const bs=document.getElementById('njc-base'); if(bs) bs.disabled=true;
   const set=(elId,v)=>{const e=document.getElementById(elId); if(e&&v) e.value=v;};
   const tc=omCliByLink(omLinkIds(f[TK.client])[0]), cli=tc?omCliVal(tc):'';
   const cs=document.getElementById('njc-cli');
@@ -4428,8 +4433,26 @@ function omUpdateBadge(){
   if(open>0){b.style.display='inline';b.textContent=open>99?'99+':open;}else b.style.display='none';
 }
 // ═══════════════════════════════════════════════════════════
-// NEW JOB CARD (create in the scheduler's base)
+// NEW JOB CARD (create in the scheduler's base, or in C&I)
 // ═══════════════════════════════════════════════════════════
+// A job card can be raised in C&I from here as well (Raymond, 7 Dec 2026): the person on the O&M
+// screen is often the one who learns of a C&I job. Only the form changes base; nothing else on
+// this screen does, so the scheduler's cached cards, tickets and clients are never written into C&I.
+// C&I's Job Cards share O&M's table and field ids for the core fields (reference, title, client,
+// work type, priority, status, progress, dates -- checked live 7 Dec 2026), but not the paper
+// form's fields, region, owner category or contract, so those are hidden and not sent for C&I.
+// Status and Priority choices differ there, and the app cannot add a choice, so C&I gets its own.
+// The printed form is not made for a C&I card: /api/jobcard-form serves O&M and RES only.
+const NJC_CI='CI';
+const NJC_CI_STATS=['Open','In Progress','Awaiting JC Approval','Commercial validation','Technical Authorization',
+  'Operational Authorization','Awaitng COC','Awaiting Sign-off','On-Hold','Completed','Cancelled'];
+const NJC_CI_PRIS=['Urgent','Critical','High','Medium','Normal','Low'];
+let omNjcBase=SCHED_BASE;
+// C&I's job card references and clients, read the first time C&I is chosen.
+let omNjcCi=null;
+const omNjcIsCi=()=>omNjcBase===NJC_CI;
+const omNjcClis=()=>omNjcIsCi()?(omNjcCi?omNjcCi.cli:[]):omCliData;
+const omNjcCards=()=>omNjcIsCi()?(omNjcCi?omNjcCi.jc:[]):omJcData;
 const NJC_TYPES=['Reactive','Preventative','Project','Other','Maintenance','Repair','Inspection','Testing','Replacement','Renovation','Upgrade','Cleaning','Installation ','SSEG','Residential','De-Commissioning'];
 const NJC_PRIS=['Critical','High','Medium','Low','Planned Maintenance'];
 const NJC_STATS=['New','In Progress','Quotation Pending','COC Pending','Approved','Completed','Monitoring','Closed','Cancelled'];
@@ -4439,11 +4462,13 @@ let omNJCMeta={next:1,width:4,year:String(new Date().getFullYear())};
 // The prefix is the base's, so RES cards read RES-YYYY-NNNN and are numbered from RES's own cards
 // rather than looking like O&M ones.
 const NJC_PREFIX=SCHED_BASE==='RES'?'RES':'OM';
+// C&I's cards read JC-2026-0142/INS/TE, and its older ones JC2026-0038/...: one sequence, so both match.
+const omNjcPrefix=()=>omNjcIsCi()?'JC':NJC_PREFIX;
 function omParseRefs(){
   let maxSeq=0,width=4,year=String(new Date().getFullYear());
   const types=new Set(),ents=new Set();
-  const re=new RegExp('^'+NJC_PREFIX+'-(\\d{4})-(\\d+)\\/([^/]+)\\/(.+)$','i');
-  omJcData.forEach(r=>{
+  const re=new RegExp('^'+omNjcPrefix()+(omNjcIsCi()?'-?':'-')+'(\\d{4})-(\\d+)\\/([^/]+)\\/(.+)$','i');
+  omNjcCards().forEach(r=>{
     const ref=(r.fields[OM_F.JC_REF]||'').trim(); const m=ref.match(re);
     if(m){ const n=parseInt(m[2],10); if(n>maxSeq)maxSeq=n; width=Math.max(width,m[2].length); types.add(m[3].trim()); ents.add(m[4].trim()); year=m[1]; }
   });
@@ -4453,7 +4478,7 @@ function omRefBuild(){
   const t=(document.getElementById('njc-rtype').value||'').trim();
   const e=(document.getElementById('njc-rent').value||'').trim();
   const seq=String(omNJCMeta.next).padStart(omNJCMeta.width,'0');
-  document.getElementById('njc-ref').value=`${NJC_PREFIX}-${omNJCMeta.year}-${seq}/${t}/${e}`;
+  document.getElementById('njc-ref').value=`${omNjcPrefix()}-${omNJCMeta.year}-${seq}/${t}/${e}`;
 }
 // Every option carries its value explicitly. Without a value attribute a browser sends the option's
 // TEXT with surrounding spaces stripped, so a choice Airtable spells with a trailing space --
@@ -4465,18 +4490,15 @@ function omFillSelect(id,opts,def){
   if(def) s.value=def;
 }
 function omRenderNewJC(){
-  omNJCMeta=omParseRefs();
-  // reference code datalists + sensible defaults
-  document.getElementById('njc-typelist').innerHTML=omNJCMeta.types.map(t=>`<option value="${t}">`).join('');
-  document.getElementById('njc-entlist').innerHTML=omNJCMeta.ents.map(t=>`<option value="${t}">`).join('');
-  document.getElementById('njc-rtype').value=omNJCMeta.types.includes('MAINT')?'MAINT':(omNJCMeta.types[0]||'MAINT');
-  document.getElementById('njc-rent').value=omNJCMeta.ents.includes('TE')?'TE':(omNJCMeta.ents[0]||'TE');
-  document.getElementById('njc-seqnote').textContent=`· next #${String(omNJCMeta.next).padStart(omNJCMeta.width,'0')} (editable)`;
-  omRefBuild();
-  // detail selects
+  omNjcBase=SCHED_BASE;
+  const bs=document.getElementById('njc-base');
+  if(bs){
+    bs.innerHTML=[SCHED_BASE,NJC_CI].map(b=>'<option value="'+b+'">'+esc(TX.baseLabel(b))+'</option>').join('');
+    bs.value=SCHED_BASE; bs.disabled=false;
+  }
+  omNjcApplyBase();
+  // detail selects that do not depend on the base
   omFillSelect('njc-type',NJC_TYPES,'');
-  omFillSelect('njc-pri',NJC_PRIS,'Medium');
-  omFillSelect('njc-stat',NJC_STATS,'New');
   omFillSelect('njc-region',JC_REGIONS,'');
   omFillSelect('njc-entity',JC_ENTITIES,'');
   omFillSelect('njc-opclass',JC_OPCLASSES,'Standard Operational Activity');
@@ -4491,21 +4513,67 @@ function omRenderNewJC(){
   document.getElementById('njc-due').value='';
   document.getElementById('njc-prog').value='0';
   document.getElementById('njc-title').value='';
-  // client list (existing + new)
-  omPopNjcClients('');
-  omCancelNewCli('njc');
   document.getElementById('njc-msg').innerHTML='';
+}
+/** Everything on the form that follows the base it creates in: numbering, choices, clients, fields shown. */
+function omNjcApplyBase(){
+  const ci=omNjcIsCi();
+  document.querySelectorAll('#om-view-newjc .njc-omonly').forEach(el=>{ el.style.display=ci?'none':''; });
+  const note=document.getElementById('njcBaseNote'); if(note) note.textContent=TX.baseLabel(omNjcBase);
+  const hint=document.getElementById('njc-basehint');
+  if(hint) hint.textContent=ci
+    ?'C\u0026I keeps fewer job card fields: region, owner, the paper form\u2019s fields and the contract are filled in there. Its printed form is made in C\u0026I.'
+    :'';
+  omNJCMeta=omParseRefs();
+  // reference code datalists + sensible defaults
+  document.getElementById('njc-typelist').innerHTML=omNJCMeta.types.map(t=>`<option value="${esc(t)}">`).join('');
+  document.getElementById('njc-entlist').innerHTML=omNJCMeta.ents.map(t=>`<option value="${esc(t)}">`).join('');
+  document.getElementById('njc-rtype').value=omNJCMeta.types.includes('MAINT')?'MAINT':(omNJCMeta.types[0]||'MAINT');
+  document.getElementById('njc-rent').value=omNJCMeta.ents.includes('TE')?'TE':(omNJCMeta.ents[0]||'TE');
+  document.getElementById('njc-seqnote').textContent=`· next #${String(omNJCMeta.next).padStart(omNJCMeta.width,'0')} (editable)`;
+  omRefBuild();
+  omFillSelect('njc-pri',ci?NJC_CI_PRIS:NJC_PRIS,ci?'Normal':'Medium');
+  omFillSelect('njc-stat',ci?NJC_CI_STATS:NJC_STATS,ci?'Open':'New');
+  // client list (existing + new): the chosen base's own copies
+  omPopNjcClients('');
+  omFillContractSel('njc-contract',null,'');
+  omCancelNewCli('njc');
+}
+/** The "Create in" picker. C&I's cards and clients are read the first time it is chosen. */
+async function omNjcSetBase(b){
+  const bs=document.getElementById('njc-base'), msg=document.getElementById('njc-msg');
+  if(b!==SCHED_BASE&&b!==NJC_CI){ if(bs) bs.value=omNjcBase; return; }
+  if(b===NJC_CI&&!omNjcCi){
+    if(bs) bs.disabled=true;
+    msg.innerHTML='<div class="om-loading"><span class="om-sp"></span>Reading C\u0026I job cards and clients\u2026</div>';
+    try{
+      const [jc,cli]=await Promise.all([
+        TX.list(NJC_CI,'job_cards',{fields:[OM_F.JC_REF],pageSize:100,returnFieldsByFieldId:true}).then(r=>r.records||[]),
+        omLoadClients(NJC_CI),
+      ]);
+      omNjcCi={jc,cli};
+      msg.innerHTML='';
+    }catch(e){
+      msg.innerHTML='<div class="om-err">\u2715 Could not read C\u0026I: '+esc(TX.errorText?TX.errorText(e):e.message)+'</div>';
+      if(bs){ bs.disabled=false; bs.value=omNjcBase; }
+      return;
+    }
+    if(bs) bs.disabled=false;
+  }
+  omNjcBase=b;
+  omNjcApplyBase();
 }
 /** The New Job Card client list, keeping `keep` chosen if it is still offered. */
 function omPopNjcClients(keep){
   const sel=document.getElementById('njc-cli'); if(!sel) return;
-  const clients=omPickableClis();
+  const clients=omPickableClis(omNjcClis());
   sel.innerHTML='<option value="">— Select client —</option>'+clients.map(omCliOption).join('');
   omOfferNewCli(sel);
   if(keep&&clients.some(c=>omCliVal(c)===keep)) sel.value=keep;
   if(TX.pick) TX.pick.refresh(sel);
 }
 function omCliPick(){
+  if(omNjcIsCi()) return; // C&I job cards carry no contract field
   const v=document.getElementById('njc-cli').value;
   omFillContractSel('njc-contract',v?omCliByVal(v):null,'');
 }
@@ -4534,15 +4602,16 @@ async function omSaveNewCli(p){
   if(!name){ msg.innerHTML='<div class="om-err">\u26a0 The client needs a name</div>'; return; }
   msg.innerHTML='<div class="om-loading"><span class="om-sp"></span>Saving to the client register\u2026</div>';
   let pick='';
+  const base=p==='njc'?omNjcBase:SCHED_BASE, list=p==='njc'?omNjcClis():omCliData;
   try{
-    const r=await TX.request('/api/client-register',{op:'create',base:SCHED_BASE,name,
+    const r=await TX.request('/api/client-register',{op:'create',base,name,
       contact:v('cont'),mobile:v('mob'),email:v('email'),sites:v('site')});
     const c={id:r.mirrorId,regId:r.clientId,mirrors:[r.mirrorId],status:'Active',contracts:[],contractDetails:[],
       palladium:'',address:'',phone:'',mobile:v('mob'),siteInfo:[],
       fields:{[OM_F.CL_NAME]:name,[OM_F.CL_CONT]:v('cont'),[OM_F.CL_EMAIL]:v('email'),[OM_F.CL_SITE]:v('site')}};
-    omCliData.push(c); pick=omCliVal(c);
+    list.push(c); pick=omCliVal(c);
   }catch(e){
-    const twin=e&&e.reason==='client_exists'?omCliData.find(x=>x.regId===(e.payload&&e.payload.clientId)):null;
+    const twin=e&&e.reason==='client_exists'?list.find(x=>x.regId===(e.payload&&e.payload.clientId)):null;
     if(!twin){
       msg.innerHTML='<div class="om-err">\u2715 '+esc(e&&e.reason==='client_exists'
         ?((e.payload&&e.payload.name)||name)+' is already in the client register. Reload to see them.'
@@ -4567,7 +4636,7 @@ async function omSubmitNewJC(){
   const cliVal=document.getElementById('njc-cli').value;
   if(!cliVal){ msg.innerHTML='<div class="om-err">⚠ Select a client or add a new one</div>'; return; }
   // duplicate-reference guard
-  if(omJcData.some(r=>(r.fields[OM_F.JC_REF]||'').trim().toLowerCase()===ref.toLowerCase())){
+  if(omNjcCards().some(r=>(r.fields[OM_F.JC_REF]||'').trim().toLowerCase()===ref.toLowerCase())){
     msg.innerHTML=`<div class="om-err">⚠ Reference ${ref} already exists</div>`; return;
   }
   btn.innerHTML='<span class="om-sp"></span> Creating…';
@@ -4575,13 +4644,14 @@ async function omSubmitNewJC(){
     // 1. create client on the fly if needed
     // A new client is saved from the picker's "+ New client" row before this point, so the
     // client is always one already in the list.
-    const clientId=await omResolveCli(cliVal);
+    const ci=omNjcIsCi();
+    const clientId=await omResolveCli(cliVal,omNjcBase,omNjcClis());
     // 2. assemble job card fields (write by field ID; selects as option-name strings)
     const f={[OM_F.JC_REF]:ref,[OM_F.JC_TITLE]:title,[OM_F.JC_CLI]:[clientId]};
     const ty=document.getElementById('njc-type').value; if(ty)f[OM_F.JC_TYPE]=ty;
     const pr=document.getElementById('njc-pri').value;  if(pr)f[OM_F.JC_PRI]=pr;
     const stt=document.getElementById('njc-stat').value;if(stt)f[OM_F.JC_STAT]=stt;
-    const own=document.getElementById('njc-owner').value;if(own)f[OM_F.JC_OWNER]=own;
+    const own=document.getElementById('njc-owner').value;if(own&&!ci)f[OM_F.JC_OWNER]=own;
     const pg=document.getElementById('njc-prog').value; if(pg!=='')f[OM_F.JC_PROG]=Number(pg)||0;
     const iss=document.getElementById('njc-iss').value; if(iss)f[OM_F.JC_ISS]=iss;
     const due=document.getElementById('njc-due').value; if(due)f[OM_F.JC_DUE]=due;
@@ -4591,6 +4661,7 @@ async function omSubmitNewJC(){
     // the job runs, on the detail screen.
     const put=(elId,fid)=>{ const e=document.getElementById(elId);
       const v=e?String(e.value||'').trim():''; if(v) f[fid]=v; };
+    if(ci) return omSubmitNewCiJC(f,ref,msg,btn);
     put('njc-region',   OM_F.JC_REGION);
     put('njc-contract', OM_F.JC_CONTRACT);
     put('njc-entity',   JCF.JC_ENTITY);
@@ -4625,6 +4696,21 @@ async function omSubmitNewJC(){
     // The list is one tap away; leaving on a timer would take the button with it.
     if(!canPrint) setTimeout(()=>omGoView('jc'),1300);
   }catch(e){ msg.innerHTML=`<div class="om-err">✕ ${e.message}</div>`; }
+  btn.textContent='➕ Create Job Card in Airtable';
+}
+/** A job card in C&I: created there and nowhere else. No form, no ticket, no reload of this base. */
+async function omSubmitNewCiJC(f,ref,msg,btn){
+  try{
+    const r=await TX.api({ op:'create', base:NJC_CI, table:'job_cards', fields:f, params:{ returnFieldsByFieldId:true } });
+    const rec=(r.records||[])[0];
+    if(rec&&omNjcCi) omNjcCi.jc.push({ id:rec.id, fields:{ [OM_F.JC_REF]:ref } });
+    msg.innerHTML='<div class="om-ok">\u2713 Job Card created in C\u0026I: <strong>'+esc(ref)+'</strong></div>'
+      +'<div class="om-hint">It is in the C\u0026I base, so it is not in this list. Print its form from C\u0026I.</div>';
+    omNJCMeta=omParseRefs();
+    document.getElementById('njc-seqnote').textContent=`\u00b7 next #${String(omNJCMeta.next).padStart(omNJCMeta.width,'0')} (editable)`;
+    omRefBuild();
+    document.getElementById('njc-title').value='';
+  }catch(e){ msg.innerHTML=`<div class="om-err">✕ ${esc(TX.errorText?TX.errorText(e):e.message)}</div>`; }
   btn.textContent='➕ Create Job Card in Airtable';
 }
 
@@ -4697,6 +4783,7 @@ async function omSubmitNewJC(){
     add('omSetSort', typeof omSetSort === 'function' ? omSetSort : null);
     add('omSubmit', typeof omSubmit === 'function' ? omSubmit : null);
     add('omSubmitNewJC', typeof omSubmitNewJC === 'function' ? omSubmitNewJC : null);
+    add('omNjcSetBase', omNjcSetBase);
     add('omJcSet', typeof omJcSet === 'function' ? omJcSet : null);
     add('omJcMulti', typeof omJcMulti === 'function' ? omJcMulti : null);
     add('omCloseDetail', typeof omCloseDetail === 'function' ? omCloseDetail : null);
