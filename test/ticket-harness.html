@@ -327,6 +327,15 @@ function stubTX() {
   // downloads, which is the only way to see that a form was handed to the browser.
   window.FORMS = [];
   window.BLOBS = 0;
+  // A download link is clicked by the app to hand a PDF over. In a real browser that opens a Save
+  // dialog on the screen of whoever runs this page -- one per printed form, dozens per run
+  // (Raymond, 7 Dec 2026: "stop doing this"). The click is recorded here instead, never performed.
+  window.DOWNLOADS = [];
+  const realAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (this.hasAttribute('download')) { window.DOWNLOADS.push(this.getAttribute('download')); return; }
+    return realAnchorClick.call(this);
+  };
   TX.request = async (url, body) => {
     // Equipment Type choices are not a form either. "Dongle" is here as it will be once added in Airtable.
     if (url === '/api/jobcard-form' && body && body.choices === 'Equipment Type') {
@@ -1740,6 +1749,9 @@ async function suite(log) {
     t('the new job card is created', !!made, true);
     t('with Job Type "Installation " -- a choice Airtable has', made && made.fields && made.fields.fldoXa4TkBVTk13NB, 'Installation ');
     t('in the scheduler\'s base', made && made.base, 'OM');
+    t('then the form is cleared for the next one',
+      ['njc-title', 'njc-cli', 'njc-type'].map((id) => document.getElementById(id).value), ['', '', '']);
+    t('back to the defaults', [document.getElementById('njc-stat').value, document.getElementById('njc-pri').value, document.getElementById('njc-prog').value], ['New', 'Medium', '0']);
   }
   omCloseAnyModal();
 
@@ -1775,6 +1787,7 @@ async function suite(log) {
     cli.value = [...cli.options].map((o) => o.value).find((v) => v && v !== '__new__') || '';
     cli.dispatchEvent(new Event('change', { bubbles:true }));
     window.SENT = []; window.FORMS = []; window.REG_CALLS = [];
+    const blobsBefore = window.BLOBS;
     document.querySelector('[data-act="omSubmitNewJC"]').dispatchEvent(new MouseEvent('click', { bubbles:true }));
     await settle(30);
     const made = window.SENT.find((x) => x.op === 'create' && x.table === 'job_cards');
@@ -1786,9 +1799,21 @@ async function suite(log) {
     t('and only fields C&I has', Object.keys((made && made.fields) || {}).sort(),
       [FID.jcRef, FID.jcTitle, FID.jcClient, FID.jcStatus, 'fldliJYCbS5nrRT6R', 'fldOYTsZ9k0QaKsGg', 'fldA3dPpZqlWVot44'].sort());
     t('nothing else is written', window.SENT.filter((x) => x.op !== 'list' && x.op !== 'get').length, 1);
-    t('no O&M form is built for it', window.FORMS.length, 0);
+    // Its printed form is built and filed in C&I, as an O&M card's is in O&M (Raymond, 7 Dec 2026).
+    t('its job card form is built, in C&I, and filed', window.FORMS.map((x) => [x.url, x.body.base, x.body.file, x.body.jobCardId]),
+      [['/api/jobcard-form', 'CI', true, made && 'recNEW']]);
+    t('it is downloaded', window.BLOBS > blobsBefore, true);
+    const again = document.querySelector('#njc-msg [data-act="omJcForm"]');
+    t('and can be downloaded again, from C&I', again && [again.getAttribute('data-a1'), again.getAttribute('data-a2')], ['recNEW', 'CI']);
+    window.FORMS = [];
+    if (again) again.dispatchEvent(new MouseEvent('click', { bubbles:true }));
+    await settle(12);
+    t('the second copy is asked of C&I too', window.FORMS.map((x) => x.body.base), ['CI']);
     t('it says it was made in C&I', /created in C&I/.test(document.getElementById('njc-msg').textContent), true);
     t('the next number moves on', document.getElementById('njc-ref').value.split('/')[0], 'JC-2026-0144');
+    t('the form is cleared, still on C&I',
+      [document.getElementById('njc-title').value, document.getElementById('njc-cli').value, base.value, document.getElementById('njc-stat').value],
+      ['', '', 'CI', 'Open']);
     document.getElementById('ombn-dash').dispatchEvent(new MouseEvent('click', { bubbles:true }));
     await settle(4);
     document.getElementById('ombn-newjc').dispatchEvent(new MouseEvent('click', { bubbles:true }));
@@ -2688,6 +2713,18 @@ const MUTANTS = [
   ['a C&I job card is created in the scheduler’s base',
    "    const r=await TX.api({ op:'create', base:NJC_CI, table:'job_cards', fields:f, params:{ returnFieldsByFieldId:true } });",
    "    const r=await TX.api({ op:'create', base:SCHED_BASE, table:'job_cards', fields:f, params:{ returnFieldsByFieldId:true } });"],
+
+  ['a C&I job card’s form is asked of the scheduler’s base',
+   "      jc?{ jobCardId:id, base:(opts&&opts.base===NJC_CI)?NJC_CI:SCHED_BASE, file:true }",
+   "      jc?{ jobCardId:id, base:SCHED_BASE, file:true }"],
+
+  ['a C&I job card’s second copy is asked of the scheduler’s base',
+   "  base=base===NJC_CI?NJC_CI:SCHED_BASE;",
+   "  base=SCHED_BASE;"],
+
+  ['the form keeps what was typed after an O&M job card is saved',
+   "    omNjcClear(); // emptied for the next job card",
+   ""],
 
   ['a C&I job card is sent the O&M-only fields as well',
    "    if(ci) return omSubmitNewCiJC(f,ref,msg,btn);",

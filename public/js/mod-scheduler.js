@@ -2840,12 +2840,14 @@ async function omPullApply(id){
  * The browser sends a record id and nothing else; everything on the sheet is read on the
  * server under this role's own permissions. See api/jobcard-form.js.
  */
-async function omJcForm(id){
+async function omJcForm(id,base){
+  // Only New Job Card's C&I path names a base; every other caller prints from the scheduler's.
+  base=base===NJC_CI?NJC_CI:SCHED_BASE;
   const btn=document.querySelector('[data-act="omJcForm"][data-a1="'+id+'"]');
   const was=btn?btn.textContent:'';
   if(btn){ btn.disabled=true; btn.textContent='Building\u2026'; }
   try{
-    const r=await TX.request('/api/jobcard-form',{ jobCardId:id, base:SCHED_BASE });
+    const r=await TX.request('/api/jobcard-form',{ jobCardId:id, base });
     // base64 -> bytes. A PDF is binary; anything that treats it as text corrupts it.
     const bin=atob(r.content);
     const bytes=new Uint8Array(bin.length);
@@ -2890,7 +2892,7 @@ async function omAutoForm(kind,id,opts){
   }
   try{
     const r=await TX.request(jc?'/api/jobcard-form':'/api/ticket-report',
-      jc?{ jobCardId:id, base:SCHED_BASE, file:true }
+      jc?{ jobCardId:id, base:(opts&&opts.base===NJC_CI)?NJC_CI:SCHED_BASE, file:true }
         :{ ticketId:id, base:SCHED_BASE, form:true, file:true });
     if(download) omDownloadPdf(r,jc?'job-card.pdf':'ticket-form.pdf');
     const f=r.filed||{};
@@ -4442,7 +4444,8 @@ function omUpdateBadge(){
 // work type, priority, status, progress, dates -- checked live 7 Dec 2026), but not the paper
 // form's fields, region, owner category or contract, so those are hidden and not sent for C&I.
 // Status and Priority choices differ there, and the app cannot add a choice, so C&I gets its own.
-// The printed form is not made for a C&I card: /api/jobcard-form serves O&M and RES only.
+// A C&I card gets its printed form like any other, built and filed in C&I's Documents; the
+// paper form's fields C&I has not got print blank. The cover sheet stays O&M / RES.
 const NJC_CI='CI';
 const NJC_CI_STATS=['Open','In Progress','Awaiting JC Approval','Commercial validation','Technical Authorization',
   'Operational Authorization','Awaitng COC','Awaiting Sign-off','On-Hold','Completed','Cancelled'];
@@ -4522,7 +4525,7 @@ function omNjcApplyBase(){
   const note=document.getElementById('njcBaseNote'); if(note) note.textContent=TX.baseLabel(omNjcBase);
   const hint=document.getElementById('njc-basehint');
   if(hint) hint.textContent=ci
-    ?'C\u0026I keeps fewer job card fields: region, owner, the paper form\u2019s fields and the contract are filled in there. Its printed form is made in C\u0026I.'
+    ?'C\u0026I keeps fewer job card fields: region, owner, the paper form\u2019s fields and the contract are not kept there, so they print blank on its form.'
     :'';
   omNJCMeta=omParseRefs();
   // reference code datalists + sensible defaults
@@ -4538,6 +4541,20 @@ function omNjcApplyBase(){
   omPopNjcClients('');
   omFillContractSel('njc-contract',null,'');
   omCancelNewCli('njc');
+}
+/**
+ * Empty the form once a job card is saved (Raymond, 7 Dec 2026), ready for the next one. The base
+ * chosen and the message saying what was made stay; the number moves on to the next free one,
+ * since the card just made is now among the cards it counts.
+ */
+function omNjcClear(){
+  omNjcApplyBase(); // numbering, Status / Priority defaults, client list, contract, new-client box
+  ['njc-title','njc-raisedby','njc-actother','njc-prevnotes','njc-gennotes','njc-prescope','njc-due',
+   'njc-type','njc-region','njc-entity','njc-owner'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; });
+  document.getElementById('njc-opclass').value='Standard Operational Activity';
+  document.querySelectorAll('#njc-actions input[type=checkbox]').forEach(x=>{ x.checked=false; });
+  document.getElementById('njc-iss').value=new Date().toISOString().slice(0,10);
+  document.getElementById('njc-prog').value='0';
 }
 /** The "Create in" picker. C&I's cards and clients are read the first time it is chosen. */
 async function omNjcSetBase(b){
@@ -4693,6 +4710,7 @@ async function omSubmitNewJC(){
         ? `<div style="margin-top:8px"><button class="btn sm" data-act="omJcForm" data-a1="${esc(rec.id)}">\ud83d\udcc4 Download the job card again</button></div>`
         : '');
     await omLoadAll(true);
+    omNjcClear(); // emptied for the next job card
     // The list is one tap away; leaving on a timer would take the button with it.
     if(!canPrint) setTimeout(()=>omGoView('jc'),1300);
   }catch(e){ msg.innerHTML=`<div class="om-err">✕ ${e.message}</div>`; }
@@ -4704,12 +4722,16 @@ async function omSubmitNewCiJC(f,ref,msg,btn){
     const r=await TX.api({ op:'create', base:NJC_CI, table:'job_cards', fields:f, params:{ returnFieldsByFieldId:true } });
     const rec=(r.records||[])[0];
     if(rec&&omNjcCi) omNjcCi.jc.push({ id:rec.id, fields:{ [OM_F.JC_REF]:ref } });
-    msg.innerHTML='<div class="om-ok">\u2713 Job Card created in C\u0026I: <strong>'+esc(ref)+'</strong></div>'
-      +'<div class="om-hint">It is in the C\u0026I base, so it is not in this list. Print its form from C\u0026I.</div>';
-    omNJCMeta=omParseRefs();
-    document.getElementById('njc-seqnote').textContent=`\u00b7 next #${String(omNJCMeta.next).padStart(omNJCMeta.width,'0')} (editable)`;
-    omRefBuild();
-    document.getElementById('njc-title').value='';
+    const made='<div class="om-ok">\u2713 Job Card created in C\u0026I: <strong>'+esc(ref)+'</strong></div>'
+      +'<div class="om-hint">It is in the C\u0026I base, so it is not in this list.</div>';
+    // Its form, as an O&M card gets: built, filed in C&I's Documents against it, and downloaded.
+    msg.innerHTML=made+'<div class="om-hint">Building its job card form\u2026</div>';
+    const form=rec&&rec.id ? await omAutoForm('jc',rec.id,{ base:NJC_CI }) : { html:'' };
+    msg.innerHTML=made+form.html
+      +(rec&&rec.id&&TX.can('job_cards','export')
+        ? '<div style="margin-top:8px"><button class="btn sm" data-act="omJcForm" data-a1="'+esc(rec.id)+'" data-a2="'+NJC_CI+'">\ud83d\udcc4 Download the job card again</button></div>'
+        : '');
+    omNjcClear();
   }catch(e){ msg.innerHTML=`<div class="om-err">✕ ${esc(TX.errorText?TX.errorText(e):e.message)}</div>`; }
   btn.textContent='➕ Create Job Card in Airtable';
 }
