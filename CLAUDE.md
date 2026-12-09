@@ -195,6 +195,27 @@ downloaded. Reprints from the Print buttons are never filed.
   `vercel.json` ships it with `jobcard-form.js` and `ticket-report.js` via `includeFiles` — a
   new function that prints a form needs the same entry.
 
+## Photos and files on a ticket
+
+Raymond, 9 Dec 2026: "Add photos / files" on the ticket screen and a **Photos and files** card
+(`omTktFilesCard` etc. in `mod-scheduler.js`), served by `/api/ticket-files` (list / upload / open).
+
+- **Each file is a Documents record** linked by **Documents.Ticket** (made in O&M and RES by
+  `scripts/provision-ticket-documents.js`; Airtable added the inverse "Documents" on Tickets) and to
+  the ticket's job card when it has one, so it also shows with the job card's documents. His choice
+  over an attachment field on Tickets: Sensitivity, Record Status and audit come with it.
+- **Quotes and invoices are allowed on tickets** (his choice), filed **Confidential**. The person
+  says what each file is; a quote or invoice skips the banking rules (it prints the supplier's) but
+  is still refused for ID / FICA content. Every other file gets Site Information's full check.
+  Unreadable means a person confirms, recorded on the record. Calling a bank statement an
+  "invoice" gains only the Confidential label, under that person's name.
+- Adding needs `tickets:view` + `documents:create` and the kind's sensitivity within the cap;
+  reading is under the ticket's record scope and the documents cap. `open` returns bytes, never
+  Airtable's link, and only for a document on that ticket. A failed upload is retired, not deleted.
+- 3 MB a file (Vercel's 4.5 MB body, after base64); the browser shrinks photos to 2400 px first.
+  "Quote" is not a Document Type choice yet, so quotes file as Other until somebody adds it.
+- `test/verify-ticket-files.js`.
+
 ## Every ticket and job card shows its contract, and its equipment
 
 Raymond, 28 Oct 2026: funder, warranty start, contract and system "will determine how the team act

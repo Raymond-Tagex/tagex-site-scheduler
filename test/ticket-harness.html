@@ -341,6 +341,17 @@ function stubTX() {
     if (url === '/api/jobcard-form' && body && body.choices === 'Equipment Type') {
       return { ok: true, choices: ['Inverter', 'Battery', 'PV Module', 'Dongle', 'DB', 'Other'] };
     }
+    // Ticket files are not forms either. The server side is verify-ticket-files.js; here, what the
+    // screen asks for. TKF_REVIEW makes the next upload come back "a person must confirm".
+    if (url === '/api/ticket-files') {
+      (window.TKF_CALLS = window.TKF_CALLS || []).push(JSON.parse(JSON.stringify(body)));
+      if (body.op === 'list') return { ok: true, files: window.TKF_FILES || [], hidden: 0 };
+      if (body.op === 'open') return { ok: true, filename: 'roof.jpg', contentType: 'image/jpeg', content: btoa('JPEG') };
+      if (body.op === 'upload' && window.TKF_REVIEW && !body.confirmedOperational) {
+        throw Object.assign(new Error('The contents could not be read.'), { status: 422, reason: 'review_required' });
+      }
+      return { ok: true, file: { id: 'recDOCNEW1', filename: body.filename } };
+    }
     // The client register is not a form: answered here, and kept out of FORMS.
     if (url === '/api/client-register') {
       window.REG_CALLS.push(JSON.parse(JSON.stringify(body)));
@@ -2376,6 +2387,65 @@ async function suite(log) {
   await backToTkt('TKT-2026-0012');
   t('so it is not offered', !!d().querySelector('[data-act="omTktPullHistory"]'), false);
 
+  log('\nPHOTOS AND FILES ON A TICKET');
+  // Raymond, 9 Dec 2026. The check, the filing and the permissions are the server's and are
+  // tested in verify-ticket-files.js; this is what the ticket screen offers and sends.
+  window.TKF_CALLS = [];
+  window.TKF_FILES = [{ id: 'recDOCA', name: 'Photo', type: 'Site Photos', sensitivity: 'Internal',
+    filename: 'roof.jpg', size: 2048, contentType: 'image/jpeg', created: '2026-12-08T10:00:00.000Z' },
+  { id: 'recDOCB', name: 'Quote', type: 'Other', sensitivity: 'Confidential',
+    filename: 'quote.pdf', size: 900, contentType: 'application/pdf', created: '2026-12-08T09:00:00.000Z' }];
+  await backToTkt('TKT-2026-0012');
+  const tkfId = ($('om-tktfile') || { getAttribute: () => '' }).getAttribute('data-a1');
+  let TKF_BASE = 'OM';
+  try { if (localStorage.getItem('tagex_sched_base') === 'RES') TKF_BASE = 'RES'; } catch (e) { /* default */ }
+  t('"Add photos / files" sits in the ticket\'s action row',
+    !!d().querySelector('.om-acts [data-act="omTktAddFiles"]'), true);
+  t('the ticket\'s files are asked for, in the scheduler\'s base',
+    window.TKF_CALLS.filter((c) => c.op === 'list').map((c) => [c.ticketId, c.base]).slice(-1), [[tkfId, TKF_BASE]]);
+  const tkfRows = () => [...d().querySelectorAll('#om-tktfiles [data-act="omTktOpenFile"]')];
+  t('and listed, each with an Open button', tkfRows().map((b) => b.getAttribute('data-a2')), ['recDOCA', 'recDOCB']);
+  t('a Confidential one is marked so', /quote\.pdf[\s\S]*Confidential/.test(($('om-tktfiles') || {}).textContent || ''), true);
+  t('the picker takes photos, PDF, Word and Excel',
+    ($('om-tktfile') || {}).getAttribute && $('om-tktfile').getAttribute('accept'), 'image/*,.pdf,.doc,.docx,.xls,.xlsx');
+  const tkfPick = async (files, kind) => {
+    $('om-tktfilekind').value = kind;
+    const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f));
+    const inp = $('om-tktfile'); inp.files = dt.files;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle(30);
+  };
+  window.TKF_CALLS = [];
+  await tkfPick([new File(['%PDF-1.4 a report'], 'site report.pdf', { type: 'application/pdf' })], 'auto');
+  const tkfSent = window.TKF_CALLS.filter((c) => c.op === 'upload');
+  t('a chosen file is sent to this ticket, as an "other" file when left to work out',
+    tkfSent.map((c) => [c.ticketId, c.base, c.kind, c.filename, c.contentType]),
+    [[tkfId, TKF_BASE, 'other', 'site report.pdf', 'application/pdf']]);
+  t('as the file\'s own bytes', tkfSent[0] && atob(tkfSent[0].content), '%PDF-1.4 a report');
+  t('and the list is read again afterwards', window.TKF_CALLS.slice(-1).map((c) => c.op), ['list']);
+  window.TKF_CALLS = [];
+  await tkfPick([new File(['%PDF-1.4 q'], 'q.pdf', { type: 'application/pdf' })], 'quote');
+  t('what the person says a file is goes with it', window.TKF_CALLS.filter((c) => c.op === 'upload').map((c) => c.kind), ['quote']);
+  window.TKF_CALLS = []; window.TKF_REVIEW = true;
+  const realConfirmF = window.confirm; let askedF = '';
+  window.confirm = (q) => { askedF = q; return true; };
+  await tkfPick([new File(['x'], 'scan.pdf', { type: 'application/pdf' })], 'other');
+  t('an unreadable file is confirmed by the person, then sent again saying so',
+    window.TKF_CALLS.filter((c) => c.op === 'upload').map((c) => !!c.confirmedOperational), [false, true]);
+  t('and they are asked about operational content', /operational information/.test(askedF), true);
+  window.TKF_CALLS = [];
+  window.confirm = () => false;
+  await tkfPick([new File(['x'], 'scan2.pdf', { type: 'application/pdf' })], 'other');
+  t('declined, it is not sent again', window.TKF_CALLS.filter((c) => c.op === 'upload').length, 1);
+  t('and the person is told it was not added', /not confirmed/.test(($('om-tktfilemsg') || {}).textContent || ''), true);
+  window.confirm = realConfirmF; window.TKF_REVIEW = false;
+  window.DOWNLOADS.length = 0;
+  tap(tkfRows()[0]); await settle(8);
+  t('Open asks the server for that file on this ticket',
+    window.TKF_CALLS.filter((c) => c.op === 'open').map((c) => [c.ticketId, c.documentId]), [[tkfId, 'recDOCA']]);
+  t('and hands it over as a download', window.DOWNLOADS.slice(), ['roof.jpg']);
+  window.TKF_FILES = [];
+
   log('\nPRINTING THE TICKET LIST');
   // The PDF is built on the server and checked in verify-ticket-report.js. What only a browser
   // can show is that the button is where the list is, and that it asks for what is on screen.
@@ -2725,6 +2795,22 @@ const MUTANTS = [
   ['the form keeps what was typed after an O&M job card is saved',
    "    omNjcClear(); // emptied for the next job card",
    ""],
+
+  ['"Add photos / files" is left off the ticket screen',
+   "        ${omTktCanAddFiles()?`<button class=\"btn ghost sm\" data-act=\"omTktAddFiles\">\\ud83d\\udcce Add photos / files</button>`:''}",
+   ""],
+
+  ['a ticket\'s files are never listed',
+   "  omBuildTicket(rec,acts,spares);\n  omTktLoadFiles(id);", "  omBuildTicket(rec,acts,spares);"],
+
+  ['what the person says a file is is ignored',
+   "      const kind=chosen!=='auto'?chosen:", "      const kind=false?chosen:"],
+
+  ['an unreadable file is sent again without asking',
+   "        if(!window.confirm(file.name+", "        if(false&&!window.confirm(file.name+"],
+
+  ['a file is opened from the wrong ticket',
+   "{ op:'open', base:SCHED_BASE, ticketId:id, documentId:docId }", "{ op:'open', base:SCHED_BASE, ticketId:'', documentId:docId }"],
 
   ['a C&I job card is sent the O&M-only fields as well',
    "    if(ci) return omSubmitNewCiJC(f,ref,msg,btn);",
