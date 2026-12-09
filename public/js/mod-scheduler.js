@@ -2449,6 +2449,7 @@ async function omOpenTicket(id){
   }catch(e){ spares=null; }
   await omLoadEquip();
   omBuildTicket(rec,acts,spares);
+  omTktLoadFiles(id);
 }
 
 
@@ -2538,6 +2539,7 @@ function omBuildTicket(rec,acts,spares){
         ${TX.can('tickets','export')?`<button class="btn ghost sm" data-act="omCoverSheet" data-a1="tkt" data-a2="${esc(rec.id)}">\ud83d\uddc2 Cover sheet</button>`:''}
         ${TX.can('tickets','export')?`<button class="btn ghost sm" data-act="omTktReport" data-a1="${esc(rec.id)}">\ud83d\udcc4 Download report</button>`:''}
         ${jc&&TX.can('activity_log','edit')?`<button class="btn ghost sm" data-act="omTktPullHistory" data-a1="${esc(rec.id)}">\u2199 Pull job card history</button>`:''}
+        ${omTktCanAddFiles()?`<button class="btn ghost sm" data-act="omTktAddFiles">\ud83d\udcce Add photos / files</button>`:''}
       </div>
       <div class="om-fcard"><div class="om-fttl">Ticket</div><div class="om-facts">${facts}</div>
         ${canEdit&&!jc?`
@@ -2550,6 +2552,7 @@ function omBuildTicket(rec,acts,spares){
         </div>`:''}
       </div>
       ${omFstr(f,TK.desc)?`<div class="om-fcard"><div class="om-fttl">Description</div><div class="om-tltx">${esc(omFstr(f,TK.desc))}</div></div>`:''}
+      ${omTktFilesCard(rec)}
       <div class="om-fcard"><div class="om-fttl">Site visits</div>${visitRows}${visitNote}</div>
       <div class="om-fcard"><div class="om-fttl">Spares</div>${spareRows}
         ${canEdit&&!closed?`
@@ -2997,6 +3000,143 @@ async function omTktPrintList(format){
   }finally{
     if(btn){ btn.disabled=false; btn.textContent=was; }
   }
+}
+
+// ── photos and files on a ticket ───────────────────────────────────────────
+//
+// Raymond, 9 Dec 2026. Each file is a Documents record linked to the ticket (and to its job card),
+// made by /api/ticket-files, which checks it and keeps quotes and invoices Confidential. The
+// browser never sees an Airtable link: a file is opened by fetching its bytes through the server.
+// Photos are shrunk here first, because a request over ~4.5 MB is refused before it arrives.
+
+const TKF_MAX=3*1024*1024;      // the server's limit, inside Vercel's ceiling once base64'd
+const TKF_EDGE=2400;            // long edge a photo is shrunk to; plenty to read a serial plate
+const TKF_ACCEPT='image/*,.pdf,.doc,.docx,.xls,.xlsx';
+const TKF_KINDS=[['auto','Photo or file (worked out)'],['photo','Photo'],['report','Report'],['quote','Supplier quote'],['invoice','Invoice'],['other','Other document']];
+let omTkfFiles=[];
+
+function omTktCanAddFiles(){ return TX.can('tickets','view')&&TX.can('documents','create'); }
+
+function omTktFilesCard(rec){
+  if(!TX.can('documents','view')&&!omTktCanAddFiles())return '';
+  return `<div class="om-fcard" id="om-tktfilecard"><div class="om-fttl">Photos and files</div>
+    <div id="om-tktfiles">${TX.can('documents','view')?'<div class="om-loading"><span class="om-sp"></span>Loading files…</div>':''}</div>
+    ${omTktCanAddFiles()?`
+    <div style="margin-top:10px">
+      <label class="om-hint" for="om-tktfilekind">What are you adding?</label>
+      <select id="om-tktfilekind">${TKF_KINDS.map(([v,t])=>`<option value="${v}">${esc(t)}</option>`).join('')}</select>
+      <input type="file" id="om-tktfile" multiple accept="${TKF_ACCEPT}" hidden
+             data-on="change" data-act="omTktFilesPicked" data-a1="${esc(rec.id)}" data-a2="@el">
+      <button class="btn sm" data-act="omTktAddFiles" style="margin-top:8px">📎 Choose photos / files</button>
+      <div class="om-hint">Photos, PDF, Word and Excel, up to 3 MB each (photos are shrunk to fit). Quotes and invoices are filed Confidential. ID documents, bank statements and other FICA papers are refused.</div>
+      <div id="om-tktfilemsg"></div>
+    </div>`:''}
+  </div>`;
+}
+
+function omTkfSize(n){ return n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(n/1048576).toFixed(1)+' MB'; }
+
+function omTkfRender(){
+  const host=document.getElementById('om-tktfiles'); if(!host)return;
+  host.innerHTML=omTkfFiles.length?omTkfFiles.map(f=>{
+    const img=/^image\//i.test(f.contentType||'');
+    return `<div class="om-tli"><div class="om-tld ${img?'g':''}"></div>
+      <div class="om-tlt">${img?'📷':'📄'} ${esc(f.filename||f.name)}${f.sensitivity==='Confidential'?' · <span style="color:var(--accent)">Confidential</span>':''}</div>
+      <div class="om-tltx">${esc(f.type||'')}${f.size?' · '+esc(omTkfSize(f.size)):''}${f.created?' · '+esc(fmtDateTime(f.created)):''}
+        <button class="btn ghost sm" data-act="omTktOpenFile" data-a1="${esc(omTktDetailId||'')}" data-a2="${esc(f.id)}" style="margin-left:6px">Open</button></div></div>`;
+  }).join(''):'<div class="om-empty">No photos or files on this ticket yet.</div>';
+}
+
+async function omTktLoadFiles(id){
+  const host=document.getElementById('om-tktfiles');
+  if(!host||!TX.can('documents','view'))return;
+  try{
+    const r=await TX.request('/api/ticket-files',{ op:'list', base:SCHED_BASE, ticketId:id });
+    if(omTktDetailId!==id)return;          // the user has moved on to another ticket
+    omTkfFiles=r.files||[];
+    omTkfRender();
+    if(r.hidden)host.insertAdjacentHTML('beforeend',`<div class="om-hint">${r.hidden} more outside your access.</div>`);
+  }catch(e){
+    if(omTktDetailId===id)host.innerHTML='<div class="om-err">Files could not be read: '+esc(TX.errorText(e))+'</div>';
+  }
+}
+
+function omTktAddFiles(){
+  const inp=document.getElementById('om-tktfile'); if(!inp)return;
+  const card=document.getElementById('om-tktfilecard');
+  if(card&&card.scrollIntoView)card.scrollIntoView({behavior:'smooth',block:'center'});
+  inp.click();
+}
+
+/** A photo shrunk to TKF_EDGE and re-encoded as JPEG when it is larger; anything else as it is. */
+function omTkfPrepare(file){
+  return new Promise(resolve=>{
+    if(!/^image\/(jpeg|png|webp|bmp)$/i.test(file.type||'')){ resolve({blob:file,type:file.type,name:file.name}); return; }
+    const url=URL.createObjectURL(file); const img=new Image();
+    img.onload=()=>{
+      URL.revokeObjectURL(url);
+      const long=Math.max(img.width,img.height), scale=long>TKF_EDGE?TKF_EDGE/long:1;
+      if(scale===1&&file.size<=TKF_MAX){ resolve({blob:file,type:file.type,name:file.name}); return; }
+      const c=document.createElement('canvas');
+      c.width=Math.round(img.width*scale); c.height=Math.round(img.height*scale);
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      c.toBlob(b=>resolve(b?{blob:b,type:'image/jpeg',name:file.name.replace(/\.[^.]+$/,'')+'.jpg'}:{blob:file,type:file.type,name:file.name}),'image/jpeg',0.85);
+    };
+    img.onerror=()=>{ URL.revokeObjectURL(url); resolve({blob:file,type:file.type,name:file.name}); };
+    img.src=url;
+  });
+}
+
+function omTkfBase64(blob){
+  return new Promise((resolve,reject)=>{
+    const r=new FileReader();
+    r.onload=()=>resolve(String(r.result).replace(/^data:[^,]*,/,''));
+    r.onerror=()=>reject(new Error('The file could not be read.'));
+    r.readAsDataURL(blob);
+  });
+}
+
+async function omTktFilesPicked(id,inp){
+  const files=[...((inp&&inp.files)||[])];
+  if(inp)inp.value='';                     // so choosing the same file again fires change again
+  if(!files.length)return;
+  const msg=document.getElementById('om-tktfilemsg');
+  const kindSel=document.getElementById('om-tktfilekind');
+  const chosen=kindSel?kindSel.value:'auto';
+  const say=(t,cls)=>{ if(msg)msg.innerHTML=`<div class="${cls||'om-hint'}">${t}</div>`; };
+  const done=[], failed=[];
+  for(let i=0;i<files.length;i++){
+    const file=files[i];
+    say(`Adding ${i+1} of ${files.length}: ${esc(file.name)}…`);
+    try{
+      const prep=await omTkfPrepare(file);
+      if(prep.blob.size>TKF_MAX)throw new Error(`${omTkfSize(prep.blob.size)}, over the 3 MB limit.`);
+      const kind=chosen!=='auto'?chosen:(/^image\//i.test(prep.type||'')?'photo':'other');
+      const req={ op:'upload', base:SCHED_BASE, ticketId:id, kind, filename:prep.name,
+        contentType:prep.type||'application/octet-stream', content:await omTkfBase64(prep.blob) };
+      try{ await TX.request('/api/ticket-files',req); }
+      catch(e){
+        // The server could not read it: a person says what it is, and that is recorded.
+        if(e.reason!=='review_required')throw e;
+        const q=(kind==='quote'||kind==='invoice')
+          ?' holds no ID, passport or other personal documents?'
+          :' holds only operational information (no ID, bank or FICA papers)?';
+        if(!window.confirm(file.name+': the contents could not be read automatically.\n\nConfirm that it'+q))throw new Error('Not added: not confirmed.');
+        await TX.request('/api/ticket-files',{ ...req, confirmedOperational:true });
+      }
+      done.push(file.name);
+    }catch(e){ failed.push(esc(file.name)+': '+esc(TX.errorText(e))); }
+  }
+  say((done.length?`Added ${done.length} file${done.length===1?'':'s'}.`:'')
+    +(failed.length?'<br>'+failed.join('<br>'):''), failed.length?'om-err':'om-hint');
+  if(done.length){ toast(`Added ${done.length} file${done.length===1?'':'s'} to the ticket`,'ok'); omTktLoadFiles(id); }
+}
+
+async function omTktOpenFile(id,docId){
+  try{
+    const r=await TX.request('/api/ticket-files',{ op:'open', base:SCHED_BASE, ticketId:id, documentId:docId });
+    omDownloadPdf(r,'ticket-file');
+  }catch(e){ toast('Could not open the file: '+TX.errorText(e),'bad'); }
 }
 
 async function omTktReport(id){
@@ -4775,6 +4915,9 @@ async function omSubmitNewCiJC(f,ref,msg,btn){
     add('omTktSaveMonitoring', typeof omTktSaveMonitoring === 'function' ? omTktSaveMonitoring : null);
     add('omBookVisit', typeof omBookVisit === 'function' ? omBookVisit : null);
     add('omTktReport', typeof omTktReport === 'function' ? omTktReport : null);
+    add('omTktAddFiles', omTktAddFiles);
+    add('omTktFilesPicked', omTktFilesPicked);
+    add('omTktOpenFile', omTktOpenFile);
     add('omTktForm', typeof omTktForm === 'function' ? omTktForm : null);
     add('omCoverSheet', typeof omCoverSheet === 'function' ? omCoverSheet : null);
     add('omTktPrintList', typeof omTktPrintList === 'function' ? ()=>omTktPrintList('pdf') : null);

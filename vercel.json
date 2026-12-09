@@ -46,6 +46,10 @@
     },
     "api/siteinfo-report.js": {
       "maxDuration": 30
+    },
+    "api/ticket-files.js": {
+      "maxDuration": 60,
+      "includeFiles": "{api/_lib/tessdata/**,node_modules/tesseract.js-core/**}"
     }
   },
   "headers": [
