@@ -123,6 +123,21 @@ const TABLES = {
   // KNOWN LIMIT: Warehouse / Stores holds tickets:view and no edit, so nobody can fill
   // "Qty Issued" through this app yet. That is a real gap the day the warehouse works spares
   // from here, and closing it is an IAM change, not a code change.
+  // ── The delivery app's paper trail, read here and never written ─────────────
+  // Raymond, 10 Dec 2026: a stock request is raised from a ticket or job card "with the same
+  // functionality and rules as the workflow in the delivery application" -- SR, PS, DN, add to a BOM.
+  // He chose to OPEN the delivery app for that rather than copy its rules (guards.js, bom.js,
+  // srreset.js there) into this proxy, which has none of them. So this app only reads the job card's
+  // requests, slips, notes and BOMs for the Stock card, and every one of these is in DELIVERY_OWNED
+  // below: /api/at refuses any write to them, whatever the role says. BOM Sheets is the stock
+  // request (the delivery app's name for it). O&M only: the delivery app has no residential base.
+  stock_requests: {
+    OM: 'tblWFMjzFYQavfw4h',
+  },
+  tagex_bom: {
+    OM: 'tbld3vmEPL1LA20q7',
+  },
+
   tickets: {
     OM: {
       ticket: 'tbln5V2ynpBY9sIOc',
@@ -351,7 +366,13 @@ const SCOPE_FIELDS = {
 // base. Mirroring it would point RES at a table id that does not exist there -- and for FICA
 // data, would open a second door to it.
 // ─────────────────────────────────────────────────────────────
-const OM_ONLY = new Set(['restricted_personal', 'subscribers']);
+const OM_ONLY = new Set(['restricted_personal', 'subscribers', 'stock_requests', 'tagex_bom']);
+
+// Tables whose rules live in the delivery app. Read here, never written: see stock_requests above.
+const DELIVERY_OWNED = new Set([
+  'stock_requests', 'tagex_bom',
+  'picking_slips', 'picking_slip_items', 'delivery_notes', 'delivery_lines', 'signatures',
+]);
 
 function mirrorOmToRes(map) {
   for (const [key, entry] of Object.entries(map)) {
@@ -657,6 +678,7 @@ module.exports = {
   OPS_BASES,
   CLIENT_REGISTER,
   OM_ONLY,
+  DELIVERY_OWNED,
   SCHEDULER_BASES,
   schedulerBase,
   TABLES,

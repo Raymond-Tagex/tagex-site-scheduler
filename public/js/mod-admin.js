@@ -16,6 +16,8 @@
   // it -- see the carry-forward in the save handler.
   const MODULES = [
     'dashboard', 'job_cards', 'clients', 'subscribers', 'clients_report', 'clients_money', 'documents', 'restricted_personal',
+    // Read here for the Stock card on tickets and job cards (10 Dec 2026); written only in the delivery app.
+    'stock_requests', 'tagex_bom',
     'picking_slips', 'picking_slip_items',
     'delivery_notes', 'delivery_lines', 'signatures',
     'site_information', 'site_equipment',

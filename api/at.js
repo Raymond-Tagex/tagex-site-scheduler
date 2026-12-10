@@ -128,6 +128,19 @@ module.exports = async function handler(req, res) {
   const { baseId, tableId } = resolved;
   ctx.table = resolved.sub ? `${tableSymbol}/${resolved.sub}` : tableSymbol;
 
+  // ── STEP 3b — the delivery app's tables are read-only here ───────────────
+  // Stock requests, picking slips, delivery notes, their lines and signatures, and TAGEX BOMs are
+  // written only through the delivery app, whose server holds their rules (counts before a slip,
+  // part slips, sign-offs, approvals). This proxy has none of those rules, so it writes none of
+  // these tables, before any role is consulted (Raymond, 10 Dec 2026; T.DELIVERY_OWNED).
+  if (T.DELIVERY_OWNED.has(tableSymbol) && P.OP_FOR_AIRTABLE[op] && P.OP_FOR_AIRTABLE[op] !== 'view') {
+    const v = P.OP_FOR_AIRTABLE[op];
+    await A.auditNow({ ...ctx, action: v === 'create' ? 'Create' : v === 'edit' ? 'Update' : 'Delete',
+      result: 'Denied', denialReason: 'written_in_delivery_app', recordId });
+    return H.fail(res, 403, 'written_in_delivery_app',
+      'Stock requests, picking slips, delivery notes and BOMs are changed in the delivery app.');
+  }
+
   // ── STEP 4 — module + operation, then per-user overrides ────────────────
   const verb = P.OP_FOR_AIRTABLE[op];
   const allowed = P.can(auth.perms, tableSymbol, verb);

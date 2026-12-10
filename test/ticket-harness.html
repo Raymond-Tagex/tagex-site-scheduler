@@ -383,6 +383,13 @@ function stubTX() {
       if (window.FAIL_GET === q.recordId) throw new Error('the ticket could not be read');
       return { records: TICKETS.filter((r) => r.id === q.recordId) };
     }
+    // The delivery app's tables, read for the Stock card: answered from STOCK_ROWS by the ids in the
+    // filter, kept out of READS so the other sections' counts are as they were.
+    if (q.op === 'list' && ['stock_requests', 'picking_slips', 'delivery_notes', 'tagex_bom'].includes(q.table)) {
+      (window.STOCK_CALLS = window.STOCK_CALLS || []).push({ table: q.table, base: q.base, fields: (q.params || {}).fields });
+      const ids = [...String((q.params || {}).filterByFormula || '').matchAll(/RECORD_ID\(\)="([^"]+)"/g)].map((m) => m[1]);
+      return { records: ((window.STOCK_ROWS || {})[q.table] || []).filter((r) => ids.includes(r.id)) };
+    }
     if (q.op === 'list' || q.op === 'get') {
       window.READS.push({ op:q.op, table:q.table, recordId:q.recordId, base:q.base });
       if (q.base === 'CI' && q.table === 'job_cards' && q.op === 'list') return { records: CI_JOBCARDS };
@@ -2446,6 +2453,45 @@ async function suite(log) {
   t('and hands it over as a download', window.DOWNLOADS.slice(), ['roof.jpg']);
   window.TKF_FILES = [];
 
+  log('\nSTOCK: AN SR RAISED IN THE DELIVERY APP, AND WHAT THE JOB CARD HAS');
+  // Raymond, 10 Dec 2026. The delivery app holds the SR - PS - DN - BOM rules; this screen links to it
+  // and lists what the job card has. verify-delivery-owned.js proves nothing here can write them.
+  const DLV = 'https://tagex-delivery-vercel.vercel.app/?';
+  window.STOCK_CALLS = [];
+  window.JC_FULL.recJC1 = { ...(window.JC_FULL.recJC1 || {}), 'BOM Sheets': ['recSR1'], 'Picking Slips': ['recPS1'], 'Delivery Notes': [], 'TAGEX BOMs': ['recBOM1'] };
+  const tkt7 = TICKETS.find((r) => r.fields[FID.ref] === 'TKT-2026-0007');
+  const keptSlips = tkt7.fields['Picking Slips'];
+  tkt7.fields['Picking Slips'] = ['recPS2'];
+  window.STOCK_ROWS = {
+    stock_requests: [{ id: 'recSR1', createdTime: '2026-12-09T08:00:00.000Z', fields: { 'Request Number': 'SR-2026-00031', 'Request Status': { name: 'Requested' } } }],
+    picking_slips: [{ id: 'recPS1', createdTime: '2026-12-09T09:00:00.000Z', fields: { 'PS Number': 'PS-2026-00040', Status: 'Picked' } },
+      { id: 'recPS2', createdTime: '2026-12-09T10:00:00.000Z', fields: { 'PS Number': 'PS-2026-00041', Status: 'Draft' } }],
+    tagex_bom: [{ id: 'recBOM1', createdTime: '2026-12-09T11:00:00.000Z', fields: { 'BOM Number': 'BOM-2026-00009', 'BOM Status': 'Draft' } }],
+  };
+  await backToTkt('TKT-2026-0007'); await settle(12);
+  const stockNew = () => d().querySelector('.om-acts .om-stocknew');
+  t('"New stock request" sits in the ticket\'s action row', !!stockNew(), true);
+  t('it opens the delivery app\'s New SR on the ticket\'s job card, with the ticket',
+    stockNew() && stockNew().getAttribute('href'), DLV + 'open=sr-new&base=OM&jc=recJC1&ticket=TKT-2026-0007');
+  t('in a new tab, with no way back into this page', stockNew() && [stockNew().target, stockNew().rel], ['_blank', 'noopener']);
+  const stockRows = () => [...d().querySelectorAll('#om-stocklist [data-stock]')].map((a) => a.getAttribute('href').replace(DLV, ''));
+  t('the job card\'s request, slips and BOM are listed, and the ticket\'s own slip with them', stockRows(),
+    ['open=sr&base=OM&id=recSR1', 'open=ps&base=OM&id=recPS2', 'open=ps&base=OM&id=recPS1', 'open=bom&base=OM&id=recBOM1']);
+  t('each with its number and status', /SR-2026-00031[\s\S]*Requested[\s\S]*PS-2026-00041[\s\S]*Draft/.test(($('om-stocklist') || {}).textContent || ''), true);
+  t('only number, status and date are asked for, in O&M',
+    window.STOCK_CALLS.map((c) => [c.table, c.base, c.fields.length]), [['stock_requests', 'OM', 3], ['picking_slips', 'OM', 3], ['tagex_bom', 'OM', 3]]);
+  t('and nothing on them is written from here', window.SENT.some((s) => /stock_requests|picking_slips|delivery_notes|tagex_bom/.test(s.table)), false);
+  const realCanS = TX.can;
+  TX.can = (m, a) => !(m === 'stock_requests' && a === 'create') && realCanS(m, a);
+  await backToTkt('TKT-2026-0007'); await settle(12);
+  t('a role that may not raise one is not offered the button, but still sees the list', [!!stockNew(), stockRows().length], [false, 4]);
+  TX.can = realCanS;
+  await backToTkt('TKT-2026-0012'); await settle(12);
+  t('a ticket with no job card is told to attach one first, and offered no button',
+    [!!stockNew(), /Attach or create a job card/.test(($('om-stockcard') || {}).textContent || '')], [false, true]);
+  tkt7.fields['Picking Slips'] = keptSlips;
+  window.STOCK_ROWS = {};
+
   log('\nPRINTING THE TICKET LIST');
   // The PDF is built on the server and checked in verify-ticket-report.js. What only a browser
   // can show is that the button is where the list is, and that it asks for what is on screen.
@@ -2795,6 +2841,22 @@ const MUTANTS = [
   ['the form keeps what was typed after an O&M job card is saved',
    "    omNjcClear(); // emptied for the next job card",
    ""],
+
+  ['"New stock request" is left off the ticket screen',
+   "        ${omStockBtn(jc?jc.id:'',omFstr(f,TK.ref))}\n", ""],
+
+  ['the ticket is not carried to the new stock request',
+   "  if(ticketRef)q.ticket=ticketRef;", "  // MUTANT: no ticket"],
+
+  ['the ticket\'s own picking slips are left out of the Stock card',
+   "      links.picking_slips=[...new Set(links.picking_slips.concat(omStockIds(t&&t.fields['Picking Slips'])))];", ""],
+
+  ['a role that may not raise a stock request is offered the button',
+   "function omStockCanRaise(){ return omStockHere()&&TX.can('stock_requests','create'); }",
+   "function omStockCanRaise(){ return omStockHere(); }"],
+
+  ['a ticket with no job card is offered a stock request against nothing',
+   "  if(!omStockCanRaise()||!jcId)return '';", "  if(!omStockCanRaise())return '';"],
 
   ['"Add photos / files" is left off the ticket screen',
    "        ${omTktCanAddFiles()?`<button class=\"btn ghost sm\" data-act=\"omTktAddFiles\">\\ud83d\\udcce Add photos / files</button>`:''}",

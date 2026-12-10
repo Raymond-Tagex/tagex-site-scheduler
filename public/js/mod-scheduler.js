@@ -2450,6 +2450,7 @@ async function omOpenTicket(id){
   await omLoadEquip();
   omBuildTicket(rec,acts,spares);
   omTktLoadFiles(id);
+  const sjc=omTktJc(rec); omStockLoad(rec,sjc?sjc.id:'',id);
 }
 
 
@@ -2540,6 +2541,7 @@ function omBuildTicket(rec,acts,spares){
         ${TX.can('tickets','export')?`<button class="btn ghost sm" data-act="omTktReport" data-a1="${esc(rec.id)}">\ud83d\udcc4 Download report</button>`:''}
         ${jc&&TX.can('activity_log','edit')?`<button class="btn ghost sm" data-act="omTktPullHistory" data-a1="${esc(rec.id)}">\u2199 Pull job card history</button>`:''}
         ${omTktCanAddFiles()?`<button class="btn ghost sm" data-act="omTktAddFiles">\ud83d\udcce Add photos / files</button>`:''}
+        ${omStockBtn(jc?jc.id:'',omFstr(f,TK.ref))}
       </div>
       <div class="om-fcard"><div class="om-fttl">Ticket</div><div class="om-facts">${facts}</div>
         ${canEdit&&!jc?`
@@ -2553,6 +2555,7 @@ function omBuildTicket(rec,acts,spares){
       </div>
       ${omFstr(f,TK.desc)?`<div class="om-fcard"><div class="om-fttl">Description</div><div class="om-tltx">${esc(omFstr(f,TK.desc))}</div></div>`:''}
       ${omTktFilesCard(rec)}
+      ${omStockCard('tkt',rec,jc?jc.id:'',omFstr(f,TK.ref))}
       <div class="om-fcard"><div class="om-fttl">Site visits</div>${visitRows}${visitNote}</div>
       <div class="om-fcard"><div class="om-fttl">Spares</div>${spareRows}
         ${canEdit&&!closed?`
@@ -2999,6 +3002,98 @@ async function omTktPrintList(format){
     toast((xlsx?'Export':'Print')+' failed: '+TX.errorText(e),'bad');
   }finally{
     if(btn){ btn.disabled=false; btn.textContent=was; }
+  }
+}
+
+// ── stock requests, picking slips, delivery notes and BOMs ─────────────────
+//
+// Raymond, 10 Dec 2026: an SR raised from a ticket or job card, "with the same functionality and
+// rules as the workflow in the delivery application for creating the SR - PS - DN - add to a BOM".
+// He chose to open the delivery app for it rather than copy its rules here, so there is one set:
+// "New stock request" opens its New SR screen with this job card chosen and the ticket in Notes
+// (shell.js readLink / TX.requests.newFor there), and every Open below opens the record on its own
+// screen. This app only READS these tables: /api/at refuses any write to them (T.DELIVERY_OWNED).
+// The delivery app works in C&I and O&M, so none of this is offered in RES.
+// Change the link's shape here and in the delivery app's shell.js together.
+
+const DELIVERY_APP='https://tagex-delivery-vercel.vercel.app';
+// Module, the job card's link to it, the delivery app's name for it in a link, number, status, date.
+const STOCK_KINDS=[
+  ['stock_requests','BOM Sheets','sr','Stock requests','Request Number','Request Status','Date of Request'],
+  ['picking_slips','Picking Slips','ps','Picking slips','PS Number','Status','Created Date'],
+  ['delivery_notes','Delivery Notes','dn','Delivery notes','DN Number','Status','Delivery Date'],
+  ['tagex_bom','TAGEX BOMs','bom','TAGEX BOMs','BOM Number','BOM Status','Created At'],
+];
+
+function omStockLink(q){ return DELIVERY_APP+'/?'+new URLSearchParams(q).toString(); }
+function omStockHere(){ return SCHED_BASE==='OM'; }
+function omStockCanSee(){ return STOCK_KINDS.some(k=>TX.can(k[0],'view')); }
+function omStockCanRaise(){ return omStockHere()&&TX.can('stock_requests','create'); }
+
+/** "New stock request" for the action row: a link into the delivery app, or nothing. */
+function omStockBtn(jcId,ticketRef){
+  if(!omStockCanRaise()||!jcId)return '';
+  const q={ open:'sr-new', base:SCHED_BASE, jc:jcId };
+  if(ticketRef)q.ticket=ticketRef;
+  return `<a class="btn ghost sm om-stocknew" href="${esc(omStockLink(q))}" target="_blank" rel="noopener">📦 New stock request</a>`;
+}
+
+/** The card, drawn empty; omStockLoad fills it. kind is 'jc' or 'tkt'. */
+function omStockCard(kind,rec,jcId,ticketRef){
+  if(!omStockCanSee()&&!omStockCanRaise())return '';
+  let body;
+  if(!omStockHere()){
+    body='<div class="om-hint">Stock requests, picking slips, delivery notes and BOMs are in the delivery app, which works in O&amp;M and C&amp;I. Switch the scheduler to O&amp;M to see them here.</div>';
+  }else if(!jcId){
+    body='<div class="om-hint">A stock request is raised against a job card. Attach or create a job card for this ticket first.</div>';
+  }else{
+    body=`<div id="om-stocklist" data-for="${esc(rec.id)}">${omStockCanSee()?'<div class="om-loading"><span class="om-sp"></span>Loading stock…</div>':''}</div>
+      ${omStockCanRaise()?`<div style="margin-top:10px">${omStockBtn(jcId,ticketRef)}
+        <div class="om-hint">Opens the delivery app's New stock request on this job card${ticketRef?', with the ticket in Notes':''}. Counting, picking slips, delivery notes and adding to a BOM carry on there, under its rules.</div></div>`:''}`;
+  }
+  return `<div class="om-fcard" id="om-stockcard"><div class="om-fttl">Stock</div>${body}</div>`;
+}
+
+const omStockDate=(v)=>{ const s=String(v||'').trim(); if(!s)return ''; return /^\d{4}-\d{2}-\d{2}T/.test(s)?fmtDate(s):s.slice(0,10); };
+const omStockSel=(v)=>(v&&typeof v==='object'?v.name:v)||'';
+const omStockIds=(v)=>[].concat(v||[]).map(x=>(x&&typeof x==='object')?x.id:x).filter(Boolean);
+
+/**
+ * Fill the card: the job card's own links (and, on a ticket, the slips linked to the ticket), each
+ * table read by record id under the role's own rights. A table the role may not view is left out.
+ */
+async function omStockLoad(rec,jcId,ticketId){
+  const host=document.getElementById('om-stocklist');
+  if(!host||!omStockHere()||!jcId||!omStockCanSee())return;
+  const still=()=>{ const h=document.getElementById('om-stocklist'); return h&&h.getAttribute('data-for')===rec.id?h:null; };
+  try{
+    const jc=((await TX.get(SCHED_BASE,'job_cards',jcId)).records||[])[0];
+    const links={};
+    for(const k of STOCK_KINDS) links[k[0]]=omStockIds(jc&&jc.fields[k[1]]);
+    if(ticketId){
+      const t=((await TX.get(SCHED_BASE,'tickets',ticketId,{ sub:'ticket' })).records||[])[0];
+      links.picking_slips=[...new Set(links.picking_slips.concat(omStockIds(t&&t.fields['Picking Slips'])))];
+    }
+    const groups=[];
+    for(const [mod,,kind,label,numF,statF,dateF] of STOCK_KINDS){
+      const ids=links[mod];
+      if(!TX.can(mod,'view')||!ids.length)continue;
+      const r=await TX.list(SCHED_BASE,mod,{ filterByFormula:'OR('+ids.slice(0,100).map(i=>'RECORD_ID()="'+i+'"').join(',')+')',
+        fields:[numF,statF,dateF] });
+      const rows=(r.records||[]).sort((a,b)=>String(b.createdTime||'').localeCompare(String(a.createdTime||'')));
+      if(rows.length)groups.push({ kind,label,rows,numF,statF,dateF });
+    }
+    const h=still(); if(!h)return;
+    h.innerHTML=groups.length?groups.map(g=>`<div class="om-slbl" style="margin-top:8px">${esc(g.label)} (${g.rows.length})</div>`
+      +g.rows.map(r=>{
+        const st=omStockSel(r.fields[g.statF]);
+        return `<div class="om-tli"><div class="om-tld ${/cancel/i.test(st)?'':'g'}"></div>
+          <div class="om-tlt">${esc(r.fields[g.numF]||'(no number yet)')}${st?` · <span style="color:var(--accent)">${esc(st)}</span>`:''}${omStockDate(r.fields[g.dateF])?' · '+esc(omStockDate(r.fields[g.dateF])):''}</div>
+          <div class="om-tltx"><a class="btn ghost sm" data-stock="${esc(g.kind)}" href="${esc(omStockLink({ open:g.kind, base:SCHED_BASE, id:r.id }))}" target="_blank" rel="noopener">Open in the delivery app</a></div></div>`;
+      }).join('')).join('')
+      :'<div class="om-empty">No stock requests, picking slips, delivery notes or BOMs on this job card yet.</div>';
+  }catch(e){
+    const h=still(); if(h)h.innerHTML='<div class="om-err">Stock could not be read: '+esc(TX.errorText(e))+'</div>';
   }
 }
 
@@ -3607,6 +3702,7 @@ async function omOpenDetail(id){
   await omLoadFullJc(rec);
   await omLoadCosting(rec);
   omBuildDetail(rec,actLog);
+  omStockLoad(rec,rec.id,'');
 }
 
 /**
@@ -4124,6 +4220,7 @@ function omBuildDetail(rec,actLog){
       <button class="om-act bad" data-act="omLogNote" data-a1="${id}" data-a2="Escalating — urgent attention required" data-a3="Issue Raised">↑ Escalate</button>
       ${TX.can('job_cards','export')?`<button class="om-act" data-act="omJcForm" data-a1="${id}">\ud83d\udcc4 Print job card</button>`:''}
       ${TX.can('job_cards','export')?`<button class="om-act" data-act="omCoverSheet" data-a1="jc" data-a2="${id}">\ud83d\uddc2 Cover sheet</button>`:''}
+      ${omStockBtn(id,'')}
     </div>
     <div class="om-df"><label>Client name</label><div style="font-size:13px;">${cli}</div></div>
     <div class="om-df"><label>Project manager</label><div style="font-size:13px;">${resp}</div></div>
@@ -4153,6 +4250,7 @@ function omBuildDetail(rec,actLog){
     ${canCost ? omRow('Costing', omLinkCount(f, OM_F.JC_COST, 'entry')) : ''}
     <div class="om-df"><label>Record ID</label><div style="font-family:monospace;font-size:10px;color:var(--muted2);">${id}</div></div>
     ${jcDetailForm(rec)}
+    ${omStockCard('jc',rec,id,'')}
     <div id="om-jclog">${jcLogisticsHtml(rec)}</div>
     <hr style="border-color:var(--line);margin:12px 0;">
     <div class="om-slbl">Activity Log (${actLog.length})</div>
