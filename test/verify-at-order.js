@@ -89,19 +89,24 @@ function signedIn(email, perms, scope) {
     perms: P.effectivePermissions(JSON.stringify(perms), null),
   };
 }
-// May edit picking slips, may not delete them -- and sees only the slips they created.
+// Picking slips were the example here until 10 Dec 2026, when this app stopped writing them at all
+// (T.DELIVERY_OWNED; their lock and cancel guards run in the delivery app). The ORDER being proved is
+// the proxy's, not the slip's, so it is now proved on Documents, which this app does write and retires
+// by status. The slip half below checks the refusal tells nothing either.
+// May edit documents, may not delete them -- and sees only the ones they created.
 const warehouse = signedIn('warehouse@tagexenergy.co.za',
-  { picking_slips: { view: true, create: true, edit: true, delete: false, export: false } },
+  { documents: { view: true, create: true, edit: true, delete: false, export: false, max_sensitivity: 'Confidential' },
+    picking_slips: { view: true, create: true, edit: true, delete: false, export: false } },
   'Own Records Only');
-// May do anything to a picking slip, including amend a signed one -- but only their own.
-const admin = signedIn('admin@tagexenergy.co.za', { picking_slips: ALL }, 'Own Records Only');
+// May do anything to a document or slip -- but only their own.
+const admin = signedIn('admin@tagexenergy.co.za', { documents: { ...ALL, max_sensitivity: 'Confidential' }, picking_slips: ALL }, 'Own Records Only');
 
 // ── records ────────────────────────────────────────────────────────────────
 function reset() {
   for (const k of Object.keys(RECORDS)) delete RECORDS[k];
   IN_SCOPE.clear();
   const slip = (id, extra) => ({ id, createdTime: '2026-09-01T00:00:00.000Z',
-    fields: Object.assign({ 'PS Number': 'PS-' + id.slice(-4), Status: 'Picked' }, extra) });
+    fields: Object.assign({ 'Document Name': 'Doc ' + id.slice(-4), Sensitivity: 'Internal', 'Record Status': 'Active' }, extra) });
   RECORDS.recLOCKEDMINE0001 = slip('recLOCKEDMINE0001', { Locked: true });
   RECORDS.recLOCKEDTHEIRS01 = slip('recLOCKEDTHEIRS01', { Locked: true });
   RECORDS.recOPENTHEIRS0001 = slip('recOPENTHEIRS0001', { Status: 'Submitted' });
@@ -137,55 +142,59 @@ const allowed = () => AUDIT.filter((e) => e.result === 'Allowed');
 const shape = (r) => ({ code: r.code, reason: r.body && r.body.reason, detail: r.body && r.body.detail });
 
 (async () => {
-  const upd = (recordId, fields, extra) => ({ op: 'update', base: 'CI', table: 'picking_slips', recordId, fields, ...extra });
-  const del = (recordId, extra) => ({ op: 'delete', base: 'CI', table: 'picking_slips', recordId, ...extra });
+  const upd = (recordId, fields, extra) => ({ op: 'update', base: 'CI', table: 'documents', recordId, fields, ...extra });
+  const del = (recordId, extra) => ({ op: 'delete', base: 'CI', table: 'documents', recordId, ...extra });
 
   console.log('\nupdate: a record outside scope looks exactly like one that does not exist');
   reset();
-  const ghost = await call(warehouse, upd('recDOESNOTEXIST01', { 'Site Name': 'x' }));
-  t('a missing slip is 404', ghost.code, 404);
+  const ghost = await call(warehouse, upd('recDOESNOTEXIST01', { Notes: 'x' }));
+  t('a missing document is 404', ghost.code, 404);
 
   reset();
-  const theirs = await call(warehouse, upd('recLOCKEDTHEIRS01', { 'Site Name': 'x' }));
-  t('someone else\'s signed slip is 404, not "locked"', theirs.body.reason, 'not_found');
+  const theirs = await call(warehouse, upd('recLOCKEDTHEIRS01', { Notes: 'x' }));
+  t('someone else\'s document is 404, not "locked"', theirs.body.reason, 'not_found');
   t('and the response is identical to a missing one', shape(theirs), shape(ghost));
   t('nothing was written', WRITES, []);
   t('nothing was audited as Allowed', allowed().length, 0);
   t('the denial is logged as out of scope', AUDIT.map((e) => e.denialReason), ['scope_excluded']);
 
-  console.log('\nupdate: the guards still work once the record is in scope');
+  console.log('\npicking slips: refused alike, whoever\'s they are and whether they exist');
+  const slipUpd = (id) => ({ op: 'update', base: 'CI', table: 'picking_slips', recordId: id, fields: { Notes: 'x' } });
   reset();
-  const mine = await call(warehouse, upd('recLOCKEDMINE0001', { 'Site Name': 'x' }));
-  t('my own signed slip is refused as locked', [mine.code, mine.body.reason], [409, 'picking_slip_locked']);
+  const sl = [await call(admin, slipUpd('recDOESNOTEXIST01')), await call(admin, slipUpd('recLOCKEDTHEIRS01')), await call(admin, slipUpd('recLOCKEDMINE0001'))];
+  t('missing, someone else\'s and my own get the same answer', sl.map(shape), [shape(sl[0]), shape(sl[0]), shape(sl[0])]);
+  t('which is "written in the delivery app"', sl[0].body.reason, 'written_in_delivery_app');
   t('and not written', WRITES, []);
 
+  console.log('\nupdate: in scope, the write goes through');
+
   reset();
-  const ok = await call(warehouse, upd('recOPENMINE000001', { 'Site Name': 'Depot' }));
-  t('my own open slip updates', ok.code, 200);
+  const ok = await call(warehouse, upd('recOPENMINE000001', { Notes: 'Depot' }));
+  t('my own document updates', ok.code, 200);
   t('and is written once', WRITES.map((w) => [w.op, w.id]), [['update', 'recOPENMINE000001']]);
 
   console.log('\nupdate: an override reaches nothing outside scope');
   reset();
-  const amend = await call(admin, upd('recLOCKEDTHEIRS01', { 'Site Name': 'x' }));
-  t('an admin amending someone else\'s signed slip gets 404', amend.body.reason, 'not_found');
+  const amend = await call(admin, upd('recLOCKEDTHEIRS01', { Notes: 'x' }));
+  t('an admin editing someone else\'s document gets 404', amend.body.reason, 'not_found');
   t('no "amended by admin" row is logged for it', allowed().length, 0);
 
   reset();
   const cancel = await call(admin, upd('recOPENTHEIRS0001', { Status: 'Cancelled' },
     { override: { reason: 'Stock not available from the supplier this month' } }));
-  t('cancelling someone else\'s slip gets 404', cancel.body.reason, 'not_found');
+  t('retiring someone else\'s document gets 404', cancel.body.reason, 'not_found');
   t('no "cancelled" row is logged for it', allowed().length, 0);
   t('and nothing was written', WRITES, []);
 
   console.log('\ndelete: now checks scope at all');
   reset();
   const delGhost = await call(admin, del('recDOESNOTEXIST01'));
-  t('deleting a missing slip is 404', delGhost.code, 404);
+  t('deleting a missing document is 404', delGhost.code, 404);
 
   reset();
   const delTheirs = await call(admin, del('recOPENTHEIRS0001',
     { override: { reason: 'Stock not available from the supplier this month' } }));
-  t('deleting someone else\'s slip is 404', delTheirs.body.reason, 'not_found');
+  t('deleting someone else\'s document is 404', delTheirs.body.reason, 'not_found');
   t('and looks exactly like a missing one', shape(delTheirs), shape(delGhost));
   t('and nothing was deleted or cancelled', WRITES, []);
   t('and nothing was audited as Allowed', allowed().length, 0);
@@ -193,9 +202,9 @@ const shape = (r) => ({ code: r.code, reason: r.body && r.body.reason, detail: r
   reset();
   const delMine = await call(admin, del('recOPENMINE000001',
     { override: { reason: 'Stock not available from the supplier this month' } }));
-  t('deleting my own slip still works', delMine.code, 200);
-  t('as a soft delete to Cancelled', WRITES.map((w) => [w.op, w.id, w.fields && w.fields.Status]),
-    [['update', 'recOPENMINE000001', 'Cancelled']]);
+  t('deleting my own document still works', delMine.code, 200);
+  t('as a soft delete to Record Status Deleted', WRITES.map((w) => [w.op, w.id, w.fields && w.fields['Record Status']]),
+    [['update', 'recOPENMINE000001', 'Deleted']]);
 
   reset();
   const noRight = await call(warehouse, del('recOPENMINE000001'));

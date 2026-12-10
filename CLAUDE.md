@@ -216,6 +216,23 @@ Raymond, 9 Dec 2026: "Add photos / files" on the ticket screen and a **Photos an
   "Quote" is not a Document Type choice yet, so quotes file as Other until somebody adds it.
 - `test/verify-ticket-files.js`.
 
+## Stock requests are raised in the delivery app
+
+Raymond, 10 Dec 2026: an SR from a ticket or job card "with the same functionality and rules as the workflow in the
+delivery application" (SR, PS, DN, add to a BOM). He chose to **open the delivery app** rather than copy its rules here.
+
+- **"New stock request"** on the ticket and job card screens (`omStockBtn`, for `stock_requests:create`, O&M only, needs
+  a job card) opens `tagex-delivery-vercel.vercel.app/?open=sr-new&base=OM&jc=rec…&ticket=TKT-…`: its New SR with the job
+  card chosen and the ticket in Notes. The delivery app re-checks the role; this link grants nothing.
+- **The Stock card** (`omStockCard` / `omStockLoad`) lists the job card's stock requests (BOM Sheets), picking slips (with
+  the ticket's own), delivery notes and TAGEX BOMs: number, status, date, and an Open link into the delivery app.
+- **This app never writes those tables.** `T.DELIVERY_OWNED` (stock_requests, tagex_bom, picking_slips, picking_slip_items,
+  delivery_notes, delivery_lines, signatures): `/api/at` refuses create / update / delete before any role is consulted,
+  audited as `written_in_delivery_app`. Before this, the proxy would have written slips and notes without the delivery
+  app's rules. `test/verify-delivery-owned.js`.
+- The delivery app has no residential base, so in RES the card says so. Change the link's shape here and in the
+  delivery app's `shell.js` (`readLink`) together.
+
 ## Every ticket and job card shows its contract, and its equipment
 
 Raymond, 28 Oct 2026: funder, warranty start, contract and system "will determine how the team act
