@@ -233,6 +233,17 @@ delivery application" (SR, PS, DN, add to a BOM). He chose to **open the deliver
 - The delivery app has no residential base, so in RES the card says so. Change the link's shape here and in the
   delivery app's `shell.js` (`readLink`) together.
 
+## The stock list can come from Postgres
+
+31 Dec 2026, part of the move off Airtable. Off until `STOCK_DATA_SOURCE=postgres`; then `airtable.js` hands every call for
+STK, and only STK, to `api/_lib/stock-pg.js`: same records, names, `rec` ids and errors, so at.js and the spares picker do
+not know. **Read only**, in the code and in the database (role `app_scheduler`): stock is kept in the delivery app.
+- `stock-formula.js`, `stock-schema.js`, `db.js` and the reading half of `stock-pg.js` are the delivery app's; keep them in step.
+  A formula function it does not know is refused, never guessed at.
+- **It switches on the same day as the delivery app**, never alone: they share the list.
+- Tests: `test/verify-stock-pg.js` (a throw-away Postgres; `npm install --no-package-lock` first, it needs PGlite).
+  `scripts/compare-stock-stores.js` compares the two stores on real data.
+
 ## Every ticket and job card shows its contract, and its equipment
 
 Raymond, 28 Oct 2026: funder, warranty start, contract and system "will determine how the team act
