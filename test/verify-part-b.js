@@ -236,6 +236,18 @@ scopeCase('Assigned Only on a module with no scope fields -> FALSE(), never wide
   { moduleKey: 'stock_items', baseSymbol: 'CI', scope: 'Assigned Only', user: techUser },
   (f) => f === 'FALSE()');
 
+scopeCase('Assigned Only on the PALLADIUM stock list -> the whole list: it is nobody\'s own',
+  { moduleKey: 'stock_items', baseSymbol: 'STK', scope: 'Assigned Only', user: techUser },
+  (f) => f === null);
+
+scopeCase('Own Records Only on it -> still FALSE()',
+  { moduleKey: 'stock_items', baseSymbol: 'STK', scope: 'Own Records Only', user: techUser },
+  (f) => f === 'FALSE()');
+
+scopeCase('Assigned Only on it with no email -> still FALSE()',
+  { moduleKey: 'stock_items', baseSymbol: 'STK', scope: 'Assigned Only', user: {} },
+  (f) => f === 'FALSE()');
+
 scopeCase('Session with no email -> FALSE()',
   { moduleKey: 'job_cards', baseSymbol: 'CI', scope: 'Assigned Only', user: {} },
   (f) => f === 'FALSE()');

@@ -539,6 +539,8 @@ function scopeFilter({ moduleKey, baseSymbol, scope, user }) {
   }
 
   if (scope === 'Assigned Only') {
+    if (scopeFieldFor(moduleKey, baseSymbol, 'sharedList')) return null;   // the module's own view right still applies
+
     const clauses = [];
 
     const assignedField = scopeFieldFor(moduleKey, baseSymbol, 'assignedEmail');

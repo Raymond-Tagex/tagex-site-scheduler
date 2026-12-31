@@ -235,6 +235,10 @@ delivery application" (SR, PS, DN, add to a BOM). He chose to **open the deliver
 
 ## The stock list can come from Postgres
 
+**Everyone who may view stock sees the whole PALLADIUM list** (Raymond, 31 Dec 2026). Technician / Field has the scope "Assigned Only" and
+no item is assigned to anyone, so its list was empty in both apps. `SCOPE_FIELDS.stock_items.sharedList` (STK only) lifts that scope; prices stay
+hidden by `FIELD_EQUIVALENTS` ("Unit Cost" stands for all of them). A new price field on the stock master must be added there: the test names any missing.
+
 31 Dec 2026, part of the move off Airtable. Off until `STOCK_DATA_SOURCE=postgres`; then `airtable.js` hands every call for
 STK, and only STK, to `api/_lib/stock-pg.js`: same records, names, `rec` ids and errors, so at.js and the spares picker do
 not know. **Read only**, in the code and in the database (role `app_scheduler`): stock is kept in the delivery app.

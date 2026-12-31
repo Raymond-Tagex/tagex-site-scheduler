@@ -1,6 +1,6 @@
 {
   "name": "tagex-om-scheduler",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "private": true,
   "description": "TAGEX O&M Site Visit Scheduler and Tickets — session authentication, server-side permission enforcement, shared identity with the TAGEX operations platform.",
   "engines": {
