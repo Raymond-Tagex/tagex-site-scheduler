@@ -8,7 +8,14 @@
 // records. Part C6 requires validating against the live schema and rejecting unknown values, so
 // writes fail loudly instead.
 
+//
+// ONE BASE MAY LIVE IN POSTGRES. With STOCK_DATA_SOURCE=postgres every read of the stock base is answered by
+// stock-pg.js instead, with the same records and the same errors; nothing above this file can tell. Writes are refused.
+
 'use strict';
+
+const { AirtableError } = require('./airtable-error.js');
+const stock = require('./stock-pg.js');
 
 const API = 'https://api.airtable.com/v0';
 const META = 'https://api.airtable.com/v0/meta/bases';
@@ -17,16 +24,6 @@ function pat() {
   const t = process.env.AIRTABLE_PAT;
   if (!t) throw new Error('AIRTABLE_PAT is not set');
   return t;
-}
-
-class AirtableError extends Error {
-  constructor(status, body) {
-    const msg = (body && body.error && (body.error.message || body.error.type)) || `HTTP ${status}`;
-    super(msg);
-    this.name = 'AirtableError';
-    this.status = status;
-    this.body = body;
-  }
 }
 
 async function call(url, options = {}) {
@@ -53,6 +50,7 @@ async function call(url, options = {}) {
  * @param {number} hardCap  stop after this many records regardless (protects the function)
  */
 async function list(baseId, tableId, params = {}, hardCap = 5000) {
+  if (stock.owns(baseId)) return stock.list(baseId, tableId, params, hardCap);
   const out = [];
   let offset = null;
 
@@ -84,12 +82,14 @@ async function list(baseId, tableId, params = {}, hardCap = 5000) {
 }
 
 async function get(baseId, tableId, recordId, opts = {}) {
+  if (stock.owns(baseId)) return stock.get(baseId, tableId, recordId, opts);
   const qs = opts.returnFieldsByFieldId ? '?returnFieldsByFieldId=true' : '';
   return call(`${API}/${baseId}/${tableId}/${encodeURIComponent(recordId)}${qs}`);
 }
 
 /** Create records in batches of 10. No typecast — see the file header. */
 async function create(baseId, tableId, fieldsArray, opts = {}) {
+  if (stock.owns(baseId)) return stock.refuseWrite();
   const created = [];
   for (let i = 0; i < fieldsArray.length; i += 10) {
     const chunk = fieldsArray.slice(i, i + 10).map((fields) => ({ fields }));
@@ -107,6 +107,7 @@ async function create(baseId, tableId, fieldsArray, opts = {}) {
 }
 
 async function update(baseId, tableId, recordId, fields, opts = {}) {
+  if (stock.owns(baseId)) return stock.refuseWrite();
   const payload = { fields };
   if (opts.returnFieldsByFieldId) payload.returnFieldsByFieldId = true;
   return call(`${API}/${baseId}/${tableId}/${encodeURIComponent(recordId)}`, {
@@ -116,6 +117,7 @@ async function update(baseId, tableId, recordId, fields, opts = {}) {
 }
 
 async function destroy(baseId, tableId, recordId) {
+  if (stock.owns(baseId)) return stock.refuseWrite();
   return call(`${API}/${baseId}/${tableId}/${encodeURIComponent(recordId)}`, { method: 'DELETE' });
 }
 
@@ -137,6 +139,11 @@ const schemaCache = new Map(); // baseId -> { at, tables }
 async function baseSchema(baseId) {
   const hit = schemaCache.get(baseId);
   if (hit && Date.now() - hit.at < SCHEMA_TTL_MS) return hit.tables;
+  if (stock.owns(baseId)) {
+    const own = await stock.baseSchema();
+    schemaCache.set(baseId, { at: Date.now(), tables: own });
+    return own;
+  }
   const d = await call(`${META}/${baseId}/tables`);
   const tables = {};
   for (const t of d.tables || []) {
