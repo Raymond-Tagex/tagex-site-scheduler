@@ -73,6 +73,7 @@ const nobody = person({ job_cards: { view: true } });
     values ($1,$2,$3,$4) returning rec_id`, [code, name, unit, price])).rows[0].rec_id;
   const a = await add('KC3E-110', '10-POLE "contactor" 50%', 'Each', 1200.5);
   const b = await add('pl95', '2-POLE breaker', 'Each', null);
+  await pg.query(`update stock.items set ${col('Inventory Unit Cost')} = 77 where rec_id = $1`, [a]);
   const server = new PGLiteSocketServer({ db: pg, port: 0, host: '127.0.0.1' });
   await server.start();
   db.configure(`postgres://postgres:postgres@127.0.0.1:${server.server.address().port}/postgres`, { role: 'app_scheduler', max: 1 });
@@ -90,6 +91,23 @@ const nobody = person({ job_cards: { view: true } });
   t('a role denied Unit Cost gets the list without a price', [seen.code, seen.body.records.length, seen.body.records.some((r) => 'Selling Price' in r.fields)], [200, 2, false]);
   t('a role without the module gets nothing', [(await call(nobody, ask)).code, (await call(nobody, ask)).body.records], [403, undefined]);
   t('nor does the O&M base answer for stock', (await call(admin, { ...ask, base: 'OM' })).code !== 200, true);
+
+  // Raymond, 31 Dec 2026: Technician / Field (Default Record Scope "Assigned Only") saw no stock at all.
+  const field = person({ stock_items: { view: true, fields: { deny_read: ['Unit Cost'], deny_write: ['Unit Cost'] } } });
+  field.role['Default Record Scope'] = 'Assigned Only'; delete field.user['Record Scope'];
+  const list = { op: 'list', base: 'STK', table: 'stock_items' };
+  const theirs = await call(field, { ...list, params: {} });
+  t('a technician sees the whole stock list', [theirs.code, (theirs.body.records || []).length], [200, (await at.list(STK, ITEMS, {})).length]);
+  const money = ['Inventory Unit Cost', 'Selling Price', 'Last Purchase Price', 'Preferred Supplier Price', 'Lowest Supplier Price', 'Highest Supplier Price', 'Average Supplier Price',
+    'PA Price', 'ROMOR Price', 'Century Price', 'PA Price Safe', 'ROMOR Price Safe', 'Century Price Safe', 'PA Price/Unit', 'ROMOR Price/Unit', 'Century Price/Unit', 'Mark-up %', 'Margin %'];
+  t('every price field there is, is on the hidden list', Object.keys(require(api('_lib/stock-schema.js'))[ITEMS].fields).filter((n) => /price|cost|mark-up|margin/i.test(n)
+    && !/Updated$/.test(n) && !money.includes(n)), []);
+  const costly = theirs.body.records.flatMap((r) => Object.keys(r.fields)).filter((n) => money.includes(n));
+  t('with no price or cost on it', costly, []);
+  t('though the items have them', (await at.list(STK, ITEMS, {})).some((r) => r.fields['Inventory Unit Cost'] && r.fields['Selling Price']), true);
+  t('nor can a cost be searched for or sorted by', [(await call(field, { ...list, params: { filterByFormula: '{Inventory Unit Cost} > 1' } })).code >= 400,
+    (await call(field, { ...list, params: { sort: [{ field: 'Inventory Unit Cost' }] } })).code >= 400], [true, true]);
+  t('and nothing on it can be changed', (await call(field, { op: 'update', base: 'STK', table: 'stock_items', id: theirs.body.records[0].id, recordId: theirs.body.records[0].id, fields: { 'Bin Number': 'X' } })).code, 403);
 
   console.log('\nsearching and reading');
   const codes = async (f) => (await at.list(STK, ITEMS, { filterByFormula: f, fields: ['Palladium Stock Code'] })).map((r) => r.fields['Palladium Stock Code']);

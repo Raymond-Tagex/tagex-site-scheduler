@@ -345,7 +345,9 @@ const SCOPE_FIELDS = {
     parentLink:   { CI: 'Picking Slip', OM: 'Picking Slip' },
   },
   signatures: {},   // reached only through their document; no scope of their own
-  stock_items:  {},
+  // One list for everybody: no item is assigned to anyone, so "Assigned Only" left Technician / Field with an empty list
+  // (Raymond, 31 Dec 2026: they see it, without prices). STK only, and only against Assigned Only.
+  stock_items:  { sharedList: { STK: true } },
   people:       {},
   costing:      {},
   activity_log: {}, // Created By is singleCollaborator; scope not expressible — see engine
@@ -644,6 +646,8 @@ const FIELD_EQUIVALENTS = {
         'PA Price Safe', 'ROMOR Price Safe', 'Century Price Safe',
         'PA Price/Unit', 'ROMOR Price/Unit', 'Century Price/Unit',
         'Mark-up %', 'Margin %',
+        // The Palladium inventory cost. Missing here until 31 Dec 2026 (the delivery app had it).
+        'Inventory Unit Cost',
       ],
     },
   },
